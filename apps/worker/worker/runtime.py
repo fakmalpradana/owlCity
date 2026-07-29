@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 
 from worker.job_repository import JobRepository, JobSnapshot
@@ -16,8 +17,13 @@ class SerialWorker:
         self._queue = queue
         self._repository = repository
         self._handlers = handlers
+        self._run_lock = asyncio.Lock()
 
     async def run_once(self) -> bool:
+        async with self._run_lock:
+            return await self._run_once()
+
+    async def _run_once(self) -> bool:
         job_id = await self._queue.dequeue()
         if job_id is None:
             return False
@@ -48,5 +54,10 @@ class SerialWorker:
                 {"code": "JOB_HANDLER_MISSING", "retryEligible": False},
             )
             return True
-        await handler(snapshot, self._repository)
+        try:
+            await handler(snapshot, self._repository)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self._repository.fail_running(snapshot.job_id)
         return True
