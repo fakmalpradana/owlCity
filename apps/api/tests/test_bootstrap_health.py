@@ -1,12 +1,17 @@
+import asyncio
 import json
+import threading
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
+import app.db as app_db
 import pytest
 from app.db import get_connection
 from app.health_contracts import HealthComponent, HealthProbeRegistry, default_llm_probe
 from app.main import create_app
+from app.routes import health as health_routes
 from app.settings import Settings
 from fastapi import Depends
 from fastapi.testclient import TestClient
@@ -208,6 +213,230 @@ def test_non_pong_redis_response_degrades_composite_health(client: TestClient) -
     assert response.json()["services"][1]["status"] == "unavailable"
 
 
+def test_llm_probe_exception_is_bounded_and_generic_for_both_routes(
+    tmp_path: Path,
+) -> None:
+    async def secret_failure() -> HealthComponent:
+        raise RuntimeError("ollama-token=do-not-return")
+
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(secret_failure, timeout_s=0.02),
+        engine_factory=sqlite_engine,
+    )
+    app.state.redis_client = FakeRedis()
+
+    with TestClient(app) as client:
+        individual = client.get("/api/v1/health/llm")
+        composite = client.get("/api/v1/health")
+
+    assert individual.status_code == composite.status_code == 200
+    assert individual.json()["service"] == "llm"
+    assert individual.json()["status"] == "degraded"
+    assert composite.json()["services"][3]["status"] == "degraded"
+    assert "do-not-return" not in individual.text + composite.text
+
+
+def test_never_returning_llm_probe_times_out_for_both_routes(tmp_path: Path) -> None:
+    async def never_returns() -> HealthComponent:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(never_returns, timeout_s=0.02),
+        engine_factory=sqlite_engine,
+    )
+    app.state.redis_client = FakeRedis()
+
+    started = time.monotonic()
+    with TestClient(app) as client:
+        individual = client.get("/api/v1/health/llm")
+        composite = client.get("/api/v1/health")
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.5
+    assert individual.status_code == composite.status_code == 200
+    assert individual.json()["status"] == "degraded"
+    assert composite.json()["services"][3]["status"] == "degraded"
+
+
+def test_llm_deadline_survives_probe_that_consumes_first_cancellation() -> None:
+    async def exercise() -> bool:
+        async def ignores_timeout_cancellation() -> HealthComponent:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+        probe = asyncio.create_task(
+            HealthProbeRegistry(
+                ignores_timeout_cancellation,
+                timeout_s=0.02,
+            ).llm()
+        )
+        await asyncio.sleep(0.08)
+        completed_within_deadline = probe.done()
+        if not completed_within_deadline:
+            probe.cancel()
+        try:
+            await probe
+        except asyncio.CancelledError:
+            pass
+        return completed_within_deadline
+
+    assert asyncio.run(exercise()) is True
+
+
+def test_composite_probes_run_concurrently_and_keep_stable_order(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    started: set[str] = set()
+    lock = threading.Lock()
+    release = threading.Event()
+
+    def concurrent_probe(service: str) -> HealthComponent:
+        with lock:
+            started.add(service)
+            if len(started) == 3:
+                release.set()
+        assert release.wait(0.2)
+        return HealthComponent(
+            service=service,
+            status="ok",
+            detail=f"{service} test",
+            checked_at=datetime.now(UTC),
+        )
+
+    monkeypatch.setattr(
+        health_routes,
+        "database_health",
+        lambda request: concurrent_probe("database"),
+    )
+    monkeypatch.setattr(
+        health_routes,
+        "redis_health",
+        lambda request: concurrent_probe("redis"),
+    )
+    monkeypatch.setattr(
+        health_routes,
+        "worker_health",
+        lambda request: concurrent_probe("worker"),
+    )
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(default_llm_probe, timeout_s=0.1),
+        engine_factory=sqlite_engine,
+    )
+    app.state.redis_client = FakeRedis()
+
+    with TestClient(app) as client:
+        response = client.get("/api/v1/health")
+
+    assert response.status_code == 200
+    assert [component["service"] for component in response.json()["services"]] == [
+        "database",
+        "redis",
+        "worker",
+        "llm",
+    ]
+    assert response.json()["status"] == "ok"
+    assert started == {"database", "redis", "worker"}
+
+
+def test_composite_normalizes_slow_core_probes_before_caller_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    def slow_probe(service: str) -> HealthComponent:
+        time.sleep(0.2)
+        return HealthComponent(
+            service=service,
+            status="ok",
+            detail="late secret result",
+            checked_at=datetime.now(UTC),
+        )
+
+    monkeypatch.setattr(health_routes, "PROBE_TIMEOUT_S", 0.02)
+    monkeypatch.setattr(
+        health_routes, "database_health", lambda request: slow_probe("database")
+    )
+    monkeypatch.setattr(
+        health_routes, "redis_health", lambda request: slow_probe("redis")
+    )
+    monkeypatch.setattr(
+        health_routes, "worker_health", lambda request: slow_probe("worker")
+    )
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(default_llm_probe, timeout_s=0.02),
+        engine_factory=sqlite_engine,
+    )
+    app.state.redis_client = FakeRedis()
+
+    with TestClient(app) as client:
+        started = time.monotonic()
+        response = client.get("/api/v1/health")
+        elapsed = time.monotonic() - started
+
+    assert elapsed < 0.15
+    assert response.status_code == 200
+    assert response.json()["status"] == "degraded"
+    assert [component["service"] for component in response.json()["services"]] == [
+        "database",
+        "redis",
+        "worker",
+        "llm",
+    ]
+    assert [component["status"] for component in response.json()["services"]] == [
+        "unavailable",
+        "unavailable",
+        "unavailable",
+        "degraded",
+    ]
+    assert "secret" not in response.text
+
+
+def test_composite_overall_deadline_returns_stable_generic_fallbacks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def never_finishes(*args: object) -> HealthComponent:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(health_routes, "OVERALL_TIMEOUT_S", 0.02)
+    monkeypatch.setattr(health_routes, "bounded_sync_probe", never_finishes)
+    monkeypatch.setattr(
+        health_routes,
+        "bounded_llm_probe",
+        lambda request: never_finishes(request),
+    )
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(default_llm_probe),
+        engine_factory=sqlite_engine,
+    )
+    app.state.redis_client = FakeRedis()
+
+    with TestClient(app) as client:
+        response = client.get("/api/v1/health")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "degraded"
+    assert [
+        (component["service"], component["status"])
+        for component in response.json()["services"]
+    ] == [
+        ("database", "unavailable"),
+        ("redis", "unavailable"),
+        ("worker", "unavailable"),
+        ("llm", "degraded"),
+    ]
+
+
 def test_llm_degradation_does_not_fail_api_health(client: TestClient) -> None:
     llm = client.get("/api/v1/health/llm").json()
     overall = client.get("/api/v1/health").json()
@@ -347,3 +576,26 @@ def test_connection_dependency_closes_after_handler_failure(tmp_path: Path) -> N
 
     assert response.status_code == 500
     assert len(checked_in) == 1
+
+
+def test_default_postgres_engine_has_bounded_connect_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls: list[tuple[str, dict[str, object]]] = []
+    sentinel = object()
+
+    def capture_create_engine(url: str, **kwargs: object) -> object:
+        calls.append((url, kwargs))
+        return sentinel
+
+    monkeypatch.setattr(app_db, "create_engine", capture_create_engine)
+    settings = make_settings(tmp_path)
+
+    assert app_db.create_engine_from_settings(settings) is sentinel
+    assert calls == [
+        (
+            settings.database_url,
+            {"pool_pre_ping": True, "connect_args": {"connect_timeout": 2}},
+        )
+    ]

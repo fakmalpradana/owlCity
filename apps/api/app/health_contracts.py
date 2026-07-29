@@ -1,4 +1,6 @@
+import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -33,14 +35,41 @@ async def default_llm_probe() -> HealthComponent:
 
 
 class HealthProbeRegistry:
-    def __init__(self, llm_probe: LlmProbe) -> None:
+    def __init__(self, llm_probe: LlmProbe, *, timeout_s: float = 1.0) -> None:
         self._llm_probe = llm_probe
+        self._timeout_s = timeout_s
 
     def register_llm_probe(self, probe: LlmProbe) -> None:
         self._llm_probe = probe
 
     async def llm(self) -> HealthComponent:
-        component = await self._llm_probe()
+        probe = asyncio.create_task(self._llm_probe())
+        try:
+            done, _ = await asyncio.wait(
+                {probe},
+                timeout=self._timeout_s,
+            )
+        except BaseException:
+            probe.cancel()
+            raise
+        if not done:
+            probe.cancel()
+            probe.add_done_callback(_discard_probe_result)
+            return HealthComponent(
+                service="llm",
+                status="degraded",
+                detail="Probe LLM tidak tersedia",
+                checked_at=datetime.now(UTC),
+            )
+        try:
+            component = probe.result()
+        except Exception:
+            return HealthComponent(
+                service="llm",
+                status="degraded",
+                detail="Probe LLM tidak tersedia",
+                checked_at=datetime.now(UTC),
+            )
         if component.service == "llm":
             return component
         return HealthComponent(
@@ -49,6 +78,11 @@ class HealthProbeRegistry:
             detail="Probe LLM tidak valid",
             checked_at=datetime.now(UTC),
         )
+
+
+def _discard_probe_result(probe: asyncio.Task[HealthComponent]) -> None:
+    with suppress(BaseException):
+        probe.result()
 
 
 default_health_probes = HealthProbeRegistry(default_llm_probe)

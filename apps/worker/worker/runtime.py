@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
+from uuid import UUID
 
 from worker.job_repository import JobRepository, JobSnapshot
 from worker.queue import RedisJobQueue
@@ -18,6 +19,7 @@ class SerialWorker:
         self._repository = repository
         self._handlers = handlers
         self._run_lock = asyncio.Lock()
+        self.last_claimed_job_id: UUID | None = None
 
     async def run_once(self) -> bool:
         async with self._run_lock:
@@ -30,6 +32,7 @@ class SerialWorker:
         snapshot = self._repository.claim(job_id)
         if snapshot is None:
             return True
+        self.last_claimed_job_id = snapshot.job_id
         if (
             snapshot.cancellation_requested
             or self._repository.is_cancellation_requested(snapshot.job_id)

@@ -12,8 +12,10 @@ from worker.healthcheck import (
     check_heartbeat,
     write_heartbeat,
 )
-from worker.main import heartbeat_loop, serve
-from worker.runtime import SerialWorker
+from worker.job_repository import JobRepository, JobSnapshot
+from worker.main import heartbeat_loop, request_stop, serve
+from worker.queue import RedisJobQueue
+from worker.runtime import JobHandler, SerialWorker
 
 
 @pytest.fixture
@@ -127,27 +129,68 @@ def test_heartbeat_rejects_a_naive_injected_clock() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "last_seen",
+    (
+        "0001-01-01T00:00:00+23:59",
+        "9999-12-31T23:59:59-23:59",
+    ),
+)
+def test_heartbeat_rejects_rfc3339_values_that_overflow_utc(
+    last_seen: str,
+) -> None:
+    redis = FakeRedis()
+    redis.values[HEARTBEAT_KEY] = json.dumps(
+        {"workerId": "worker-1", "concurrency": 1, "lastSeen": last_seen}
+    ).encode()
+    redis.ttls[HEARTBEAT_KEY] = HEARTBEAT_TTL_S
+
+    assert check_heartbeat(redis, now=FIXED_NOW).status == "unavailable"
+
+
 class StartupRepository:
     def __init__(self, queued_ids: tuple[UUID, ...]) -> None:
         self.queued_ids = queued_ids
-        self.interrupt_calls = 0
+        self.startup_interrupt_calls = 0
+        self.scoped_interrupts: list[UUID] = []
 
     def interrupt_running_jobs(self) -> int:
-        self.interrupt_calls += 1
+        self.startup_interrupt_calls += 1
         return 0
+
+    def interrupt_running_job(self, job_id: UUID) -> object:
+        self.scoped_interrupts.append(job_id)
+        return object()
 
     def queued_job_ids(self) -> tuple[UUID, ...]:
         return self.queued_ids
 
 
-class CancellingWorker:
-    def __init__(self) -> None:
-        self.run_calls = 0
+class ServingRepository(StartupRepository):
+    def __init__(self, job_id: UUID) -> None:
+        super().__init__(())
+        self.job_id = job_id
 
-    async def run_once(self) -> bool:
-        self.run_calls += 1
-        await asyncio.sleep(0)
-        raise asyncio.CancelledError
+    def claim(self, job_id: UUID) -> JobSnapshot | None:
+        assert job_id == self.job_id
+        return JobSnapshot(job_id, "import", None, "running", 0, "running", False)
+
+    def is_cancellation_requested(self, job_id: UUID) -> bool:
+        assert job_id == self.job_id
+        return False
+
+
+class OneJobQueue:
+    def __init__(self, job_id: UUID) -> None:
+        self.job_id = job_id
+        self.dequeue_calls = 0
+
+    async def dequeue(self, timeout_s: int = 5) -> UUID:
+        del timeout_s
+        self.dequeue_calls += 1
+        if self.dequeue_calls > 1:
+            raise AssertionError("dequeued after persistent stop")
+        return self.job_id
 
 
 class FakeAsyncRedis(FakeRedis):
@@ -174,48 +217,118 @@ async def test_heartbeat_loop_uses_ten_second_interval(
 
 
 @pytest.mark.anyio
-async def test_serve_recovers_queued_jobs_starts_heartbeat_and_preserves_cancellation() -> (
-    None
-):
-    queued_ids = (uuid4(), uuid4())
-    repository = StartupRepository(queued_ids)
-    redis = FakeAsyncRedis()
-    worker = CancellingWorker()
+async def test_heartbeat_loop_retries_after_transient_redis_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FlakyRedis(FakeAsyncRedis):
+        def __init__(self) -> None:
+            super().__init__()
+            self.attempts = 0
+
+        async def set(self, key: str, value: str, *, ex: int) -> None:
+            self.attempts += 1
+            if self.attempts == 1:
+                raise RedisConnectionError("temporary")
+            await super().set(key, value, ex=ex)
+
+    intervals: list[int] = []
+
+    async def two_intervals_then_stop(interval: int) -> None:
+        intervals.append(interval)
+        if len(intervals) == 2:
+            raise asyncio.CancelledError
+
+    redis = FlakyRedis()
+    monkeypatch.setattr(asyncio, "sleep", two_intervals_then_stop)
 
     with pytest.raises(asyncio.CancelledError):
-        await serve(
-            cast(SerialWorker, worker),
-            cast(object, repository),
-            cast(object, redis),
+        await heartbeat_loop(redis, "worker-1", lambda: FIXED_NOW)
+
+    assert redis.attempts == 2
+    assert intervals == [10, 10]
+    assert HEARTBEAT_KEY in redis.values
+
+
+@pytest.mark.anyio
+async def test_sigterm_stop_is_persistent_when_handler_consumes_cancellation() -> None:
+    job_id = uuid4()
+    repository = ServingRepository(job_id)
+    queue = OneJobQueue(job_id)
+    redis = FakeAsyncRedis()
+    handler_started = asyncio.Event()
+
+    async def consume_cancellation(snapshot, job_repository) -> None:
+        del snapshot, job_repository
+        handler_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            return
+
+    worker = SerialWorker(
+        cast(RedisJobQueue, queue),
+        cast(JobRepository, repository),
+        {"import": cast(JobHandler, consume_cancellation)},
+    )
+    stop = asyncio.Event()
+    serving = asyncio.create_task(
+        serve(
+            worker,
+            cast(JobRepository, repository),
+            redis,
+            stop=stop,
             worker_id="worker-1",
             now=lambda: FIXED_NOW,
         )
+    )
+    await handler_started.wait()
 
-    assert repository.interrupt_calls == 2
-    assert redis.pushes == [
-        ("owlcity:jobs", str(queued_ids[0])),
-        ("owlcity:jobs", str(queued_ids[1])),
-    ]
-    assert worker.run_calls == 1
+    request_stop(stop, serving)
+    await serving
+
+    assert stop.is_set()
+    assert repository.startup_interrupt_calls == 1
+    assert repository.scoped_interrupts == [job_id]
+    assert queue.dequeue_calls == 1
     assert json.loads(redis.values[HEARTBEAT_KEY])["concurrency"] == 1
 
 
 @pytest.mark.anyio
-async def test_serve_does_not_replace_cancellation_when_interrupt_cleanup_fails() -> None:
-    class FailingCleanupRepository(StartupRepository):
-        def interrupt_running_jobs(self) -> int:
-            self.interrupt_calls += 1
-            if self.interrupt_calls == 2:
-                raise RuntimeError("database unavailable")
-            return 0
+async def test_external_serve_cancellation_propagates_and_interrupts_only_last_job() -> (
+    None
+):
+    job_id = uuid4()
+    repository = ServingRepository(job_id)
+    queue = OneJobQueue(job_id)
+    handler_started = asyncio.Event()
 
-    repository = FailingCleanupRepository(())
+    async def propagate_cancellation(snapshot, job_repository) -> None:
+        del snapshot, job_repository
+        handler_started.set()
+        await asyncio.Event().wait()
 
-    with pytest.raises(asyncio.CancelledError):
-        await serve(
-            cast(SerialWorker, CancellingWorker()),
-            cast(object, repository),
-            cast(object, FakeAsyncRedis()),
+    worker = SerialWorker(
+        cast(RedisJobQueue, queue),
+        cast(JobRepository, repository),
+        {"import": cast(JobHandler, propagate_cancellation)},
+    )
+    stop = asyncio.Event()
+    serving = asyncio.create_task(
+        serve(
+            worker,
+            cast(JobRepository, repository),
+            FakeAsyncRedis(),
+            stop=stop,
             worker_id="worker-1",
             now=lambda: FIXED_NOW,
         )
+    )
+    await handler_started.wait()
+    serving.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await serving
+
+    assert stop.is_set() is False
+    assert repository.startup_interrupt_calls == 1
+    assert repository.scoped_interrupts == [job_id]
+    assert queue.dequeue_calls == 1

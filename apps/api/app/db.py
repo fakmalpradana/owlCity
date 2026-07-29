@@ -8,7 +8,11 @@ from app.settings import Settings
 
 
 def create_engine_from_settings(settings: Settings) -> Engine:
-    return create_engine(settings.database_url, pool_pre_ping=True)
+    return create_engine(
+        settings.database_url,
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": 2},
+    )
 
 
 def get_connection(request: Request) -> Iterator[Connection]:

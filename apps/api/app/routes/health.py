@@ -1,3 +1,5 @@
+import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request
@@ -10,6 +12,8 @@ from app.db import get_connection
 from app.health_contracts import HealthComponent, HealthProbeRegistry, HealthResponse
 
 router = APIRouter(prefix="/api/v1", tags=["health"])
+PROBE_TIMEOUT_S = 1.0
+OVERALL_TIMEOUT_S = 2.5
 
 
 def database_health(request: Request) -> HealthComponent:
@@ -78,12 +82,67 @@ def probes(request: Request) -> HealthProbeRegistry:
     return request.app.state.health_probes
 
 
+def unavailable(service: str) -> HealthComponent:
+    details = {
+        "database": "Database tidak tersedia",
+        "redis": "Redis tidak tersedia",
+        "worker": "Worker heartbeat tidak tersedia",
+        "llm": "Probe LLM tidak tersedia",
+    }
+    return HealthComponent(
+        service=service,
+        status="degraded" if service == "llm" else "unavailable",
+        detail=details[service],
+        checked_at=datetime.now(UTC),
+    )
+
+
+async def bounded_sync_probe(
+    probe: Callable[[Request], HealthComponent],
+    request: Request,
+    service: str,
+) -> HealthComponent:
+    try:
+        return await asyncio.wait_for(
+            run_in_threadpool(probe, request),
+            timeout=PROBE_TIMEOUT_S,
+        )
+    except Exception:
+        return unavailable(service)
+
+
+async def bounded_llm_probe(request: Request) -> HealthComponent:
+    try:
+        return await asyncio.wait_for(
+            probes(request).llm(),
+            timeout=PROBE_TIMEOUT_S,
+        )
+    except Exception:
+        return unavailable("llm")
+
+
 @router.get("/health", response_model=HealthResponse)
 async def health(request: Request) -> HealthResponse:
-    database = await run_in_threadpool(database_health, request)
-    redis = await run_in_threadpool(redis_health, request)
-    worker = await run_in_threadpool(worker_health, request)
-    services = [database, redis, worker, await probes(request).llm()]
+    try:
+        services = list(
+            await asyncio.wait_for(
+                asyncio.gather(
+                    bounded_sync_probe(database_health, request, "database"),
+                    bounded_sync_probe(redis_health, request, "redis"),
+                    bounded_sync_probe(worker_health, request, "worker"),
+                    bounded_llm_probe(request),
+                ),
+                timeout=OVERALL_TIMEOUT_S,
+            )
+        )
+    except TimeoutError:
+        services = [
+            unavailable("database"),
+            unavailable("redis"),
+            unavailable("worker"),
+            unavailable("llm"),
+        ]
+    database, redis, _, _ = services
     status = (
         "ok"
         if database.status == "ok" and redis.status == "ok"

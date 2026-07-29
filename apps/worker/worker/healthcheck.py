@@ -93,6 +93,7 @@ def check_heartbeat(
         TypeError,
         ValueError,
         UnicodeDecodeError,
+        OverflowError,
     ):
         return HeartbeatResult("unavailable")
     return HeartbeatResult("ok")

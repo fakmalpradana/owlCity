@@ -266,6 +266,31 @@ class JobRepository:
                 _insert_event(connection, row, "terminal")
             return len(rows)
 
+    def interrupt_running_job(self, job_id: UUID) -> JobSnapshot | None:
+        with self._engine.begin() as connection:
+            row = (
+                connection.execute(
+                    update(_job)
+                    .where(_job.c.job_id == job_id, _job.c.status == "running")
+                    .values(
+                        status="interrupted",
+                        message="Pekerjaan terputus saat worker dihentikan.",
+                        error={
+                            "code": "WORKER_INTERRUPTED",
+                            "retryEligible": True,
+                        },
+                        finished_at=datetime.now(UTC),
+                    )
+                    .returning(*_job_columns)
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                return None
+            _insert_event(connection, row, "terminal")
+            return _snapshot(row)
+
     def queued_job_ids(self) -> tuple[UUID, ...]:
         with self._engine.connect() as connection:
             return tuple(

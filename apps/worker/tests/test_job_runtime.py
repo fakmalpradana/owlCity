@@ -244,6 +244,26 @@ def test_interrupt_running_jobs_is_atomic_and_repeatable(
     assert repository.interrupt_running_jobs() == 0
 
 
+def test_interrupt_running_job_never_changes_another_workers_row(
+    engine: Engine, repository: JobRepository
+) -> None:
+    this_worker_job_id = uuid4()
+    other_worker_job_id = uuid4()
+    completed_job_id = uuid4()
+    insert_job(engine, this_worker_job_id, status="running")
+    insert_job(engine, other_worker_job_id, status="running")
+    insert_job(engine, completed_job_id, status="completed")
+
+    interrupted = repository.interrupt_running_job(this_worker_job_id)
+
+    assert interrupted is not None
+    assert job_status(engine, this_worker_job_id) == "interrupted"
+    assert job_status(engine, other_worker_job_id) == "running"
+    assert repository.events_after(other_worker_job_id, 0) == ()
+    assert repository.interrupt_running_job(completed_job_id) is None
+    assert job_status(engine, completed_job_id) == "completed"
+
+
 def test_queued_job_recovery_query_is_read_only_and_deterministic(
     engine: Engine, repository: JobRepository, queued_job_id: UUID
 ) -> None:
@@ -376,6 +396,7 @@ async def test_handler_cancellation_propagates_without_terminal_event(
     with pytest.raises(asyncio.CancelledError):
         await worker.run_once()
 
+    assert worker.last_claimed_job_id == queued_job_id
     assert job_status(engine, queued_job_id) == "running"
     assert [event.kind for event in repository.events_after(queued_job_id, 0)] == [
         "progress"

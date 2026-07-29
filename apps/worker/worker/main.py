@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy import create_engine
 
 from worker.healthcheck import HEARTBEAT_KEY, HEARTBEAT_TTL_S, heartbeat_payload
@@ -30,12 +31,20 @@ async def heartbeat_loop(
     now: Callable[[], datetime],
 ) -> None:
     while True:
-        await redis.set(
-            HEARTBEAT_KEY,
-            heartbeat_payload(worker_id, 1, now()),
-            ex=HEARTBEAT_TTL_S,
-        )
+        try:
+            await redis.set(
+                HEARTBEAT_KEY,
+                heartbeat_payload(worker_id, 1, now()),
+                ex=HEARTBEAT_TTL_S,
+            )
+        except RedisError:
+            pass
         await asyncio.sleep(HEARTBEAT_INTERVAL_S)
+
+
+def request_stop(stop: asyncio.Event, task: asyncio.Task[object]) -> None:
+    stop.set()
+    task.cancel()
 
 
 async def serve(
@@ -43,6 +52,7 @@ async def serve(
     repository: JobRepository,
     redis: AsyncRedis,
     *,
+    stop: asyncio.Event,
     worker_id: str,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> None:
@@ -52,16 +62,15 @@ async def serve(
 
     heartbeat = asyncio.create_task(heartbeat_loop(redis, worker_id, now))
     try:
-        while True:
+        while not stop.is_set():
             await worker.run_once()
-    except asyncio.CancelledError:
-        with suppress(Exception):
-            repository.interrupt_running_jobs()
-        raise
     finally:
         heartbeat.cancel()
         with suppress(asyncio.CancelledError, Exception):
             await heartbeat
+        if worker.last_claimed_job_id is not None:
+            with suppress(Exception):
+                repository.interrupt_running_job(worker.last_claimed_job_id)
 
 
 async def async_main() -> None:
@@ -79,13 +88,15 @@ async def async_main() -> None:
     task = asyncio.current_task()
     if task is None:
         raise RuntimeError("Worker requires an asyncio task")
+    stop = asyncio.Event()
     loop = asyncio.get_running_loop()
-    loop.add_signal_handler(signal.SIGTERM, task.cancel)
+    loop.add_signal_handler(signal.SIGTERM, request_stop, stop, task)
     try:
         await serve(
             worker,
             repository,
             redis,
+            stop=stop,
             worker_id=f"{socket.gethostname()}-{os.getpid()}",
         )
     finally:
