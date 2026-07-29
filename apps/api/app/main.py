@@ -8,7 +8,7 @@ from redis import Redis
 from sqlalchemy.engine import Engine
 from starlette.middleware.base import RequestResponseEndpoint
 
-from app.db import create_engine_from_settings
+from app.db import create_engine_from_settings, create_health_engine_from_settings
 from app.health_contracts import (
     HealthProbeCoordinator,
     HealthProbeRegistry,
@@ -25,13 +25,21 @@ def create_app(
     probes: HealthProbeRegistry | None = None,
     *,
     engine_factory: EngineFactory = create_engine_from_settings,
+    health_engine_factory: EngineFactory = create_health_engine_from_settings,
 ) -> FastAPI:
     runtime_settings = settings or Settings()
     health_probes = probes or default_health_probes
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        app.state.db_engine = engine_factory(runtime_settings)
+        application_engine = engine_factory(runtime_settings)
+        try:
+            health_engine = health_engine_factory(runtime_settings)
+        except BaseException:
+            application_engine.dispose()
+            raise
+        app.state.db_engine = application_engine
+        app.state.health_db_engine = health_engine
         try:
             yield
         finally:
@@ -41,7 +49,10 @@ def create_app(
                 try:
                     app.state.redis_client.close()
                 finally:
-                    app.state.db_engine.dispose()
+                    try:
+                        app.state.health_db_engine.dispose()
+                    finally:
+                        app.state.db_engine.dispose()
 
     app = FastAPI(lifespan=lifespan)
     app.state.health_probes = health_probes

@@ -11,6 +11,17 @@ def create_engine_from_settings(settings: Settings) -> Engine:
     return create_engine(
         settings.database_url,
         pool_pre_ping=True,
+        connect_args={"connect_timeout": 1},
+    )
+
+
+def create_health_engine_from_settings(settings: Settings) -> Engine:
+    return create_engine(
+        settings.database_url,
+        pool_pre_ping=True,
+        pool_size=1,
+        max_overflow=0,
+        pool_timeout=0.5,
         connect_args={
             "connect_timeout": 1,
             "options": "-c statement_timeout=750",

@@ -8,7 +8,6 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from worker.healthcheck import check_heartbeat
 
-from app.db import get_connection
 from app.health_contracts import (
     HealthComponent,
     HealthProbeCoordinator,
@@ -22,9 +21,9 @@ OVERALL_TIMEOUT_S = 2.5
 
 
 def database_health(request: Request) -> HealthComponent:
-    connections = get_connection(request)
     try:
-        next(connections).execute(text("SELECT 1"))
+        with request.app.state.health_db_engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
     except (RuntimeError, SQLAlchemyError):
         return HealthComponent(
             service="database",
@@ -32,8 +31,6 @@ def database_health(request: Request) -> HealthComponent:
             detail="Database tidak tersedia",
             checked_at=datetime.now(UTC),
         )
-    finally:
-        connections.close()
     return HealthComponent(
         service="database",
         status="ok",

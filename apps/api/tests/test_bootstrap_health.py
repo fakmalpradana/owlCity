@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.pool import QueuePool
 
 
 class FakeRedis:
@@ -79,6 +80,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         make_settings(tmp_path),
         HealthProbeRegistry(default_llm_probe),
         engine_factory=sqlite_engine,
+        health_engine_factory=sqlite_engine,
     )
     app.state.redis_client = FakeRedis()
     with TestClient(app) as test_client:
@@ -146,6 +148,7 @@ def test_app_state_excludes_settings_and_migration_url(tmp_path: Path) -> None:
         settings,
         HealthProbeRegistry(default_llm_probe),
         engine_factory=sqlite_engine,
+        health_engine_factory=sqlite_engine,
     )
 
     assert "settings" not in app.state._state
@@ -229,6 +232,7 @@ def test_llm_probe_exception_is_bounded_and_generic_for_both_routes(
         make_settings(tmp_path),
         HealthProbeRegistry(secret_failure, timeout_s=0.02),
         engine_factory=sqlite_engine,
+        health_engine_factory=sqlite_engine,
     )
     app.state.redis_client = FakeRedis()
 
@@ -252,6 +256,7 @@ def test_never_returning_llm_probe_times_out_for_both_routes(tmp_path: Path) -> 
         make_settings(tmp_path),
         HealthProbeRegistry(never_returns, timeout_s=0.02),
         engine_factory=sqlite_engine,
+        health_engine_factory=sqlite_engine,
     )
     app.state.redis_client = FakeRedis()
 
@@ -322,6 +327,7 @@ def test_uncooperative_llm_probe_is_single_flight_across_requests(
         make_settings(tmp_path),
         HealthProbeRegistry(uncooperative_probe, timeout_s=0.02),
         engine_factory=sqlite_engine,
+        health_engine_factory=sqlite_engine,
     )
     app.state.redis_client = FakeRedis()
 
@@ -378,6 +384,7 @@ def test_slow_sync_probe_is_single_flight_and_restarts_after_completion(
         make_settings(tmp_path),
         HealthProbeRegistry(default_llm_probe),
         engine_factory=sqlite_engine,
+        health_engine_factory=sqlite_engine,
     )
     app.state.redis_client = FakeRedis()
 
@@ -497,6 +504,7 @@ def test_composite_probes_run_concurrently_and_keep_stable_order(
         make_settings(tmp_path),
         HealthProbeRegistry(default_llm_probe, timeout_s=0.1),
         engine_factory=sqlite_engine,
+        health_engine_factory=sqlite_engine,
     )
     app.state.redis_client = FakeRedis()
 
@@ -541,6 +549,7 @@ def test_composite_normalizes_slow_core_probes_before_caller_deadline(
         make_settings(tmp_path),
         HealthProbeRegistry(default_llm_probe, timeout_s=0.02),
         engine_factory=sqlite_engine,
+        health_engine_factory=sqlite_engine,
     )
     app.state.redis_client = FakeRedis()
 
@@ -586,6 +595,7 @@ def test_composite_overall_deadline_returns_stable_generic_fallbacks(
         make_settings(tmp_path),
         HealthProbeRegistry(default_llm_probe),
         engine_factory=sqlite_engine,
+        health_engine_factory=sqlite_engine,
     )
     app.state.redis_client = FakeRedis()
 
@@ -621,7 +631,8 @@ def test_database_failure_is_generic_and_degrades_health(tmp_path: Path) -> None
     app = create_app(
         make_settings(tmp_path),
         HealthProbeRegistry(default_llm_probe),
-        engine_factory=lambda _: engine,
+        engine_factory=sqlite_engine,
+        health_engine_factory=lambda _: engine,
     )
     app.state.redis_client = FakeRedis()
 
@@ -649,6 +660,7 @@ def test_health_uses_injected_llm_probe_and_correlation_id(tmp_path: Path) -> No
         make_settings(tmp_path),
         HealthProbeRegistry(available_llm),
         engine_factory=sqlite_engine,
+        health_engine_factory=sqlite_engine,
     )
     with TestClient(app) as injected_client:
         response = injected_client.get(
@@ -680,6 +692,7 @@ def test_llm_registry_normalizes_wrong_service_probe(tmp_path: Path) -> None:
         make_settings(tmp_path),
         HealthProbeRegistry(wrong_service),
         engine_factory=sqlite_engine,
+        health_engine_factory=sqlite_engine,
     )
     with TestClient(app) as client:
         component = client.get("/api/v1/health/llm").json()
@@ -691,15 +704,23 @@ def test_llm_registry_normalizes_wrong_service_probe(tmp_path: Path) -> None:
 def test_each_app_owns_its_engine(tmp_path: Path) -> None:
     first_engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     second_engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    first_health_engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}
+    )
+    second_health_engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}
+    )
     first_app = create_app(
         make_settings(tmp_path / "first"),
         HealthProbeRegistry(default_llm_probe),
         engine_factory=lambda _: first_engine,
+        health_engine_factory=lambda _: first_health_engine,
     )
     second_app = create_app(
         make_settings(tmp_path / "second"),
         HealthProbeRegistry(default_llm_probe),
         engine_factory=lambda _: second_engine,
+        health_engine_factory=lambda _: second_health_engine,
     )
 
     with TestClient(first_app) as first, TestClient(second_app) as second:
@@ -707,22 +728,35 @@ def test_each_app_owns_its_engine(tmp_path: Path) -> None:
         assert second.get("/api/v1/health/database").json()["status"] == "ok"
         assert first.app.state.db_engine is first_engine
         assert second.app.state.db_engine is second_engine
+        assert first.app.state.health_db_engine is first_health_engine
+        assert second.app.state.health_db_engine is second_health_engine
 
 
-def test_engine_is_disposed_on_shutdown(tmp_path: Path) -> None:
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-    disposed: list[Engine] = []
-    event.listen(engine, "engine_disposed", disposed.append)
+def test_engines_are_disposed_on_shutdown(tmp_path: Path) -> None:
+    application_engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}
+    )
+    health_engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}
+    )
+    disposed: list[str] = []
+    event.listen(
+        application_engine, "engine_disposed", lambda _: disposed.append("app")
+    )
+    event.listen(
+        health_engine, "engine_disposed", lambda _: disposed.append("health")
+    )
     app = create_app(
         make_settings(tmp_path),
         HealthProbeRegistry(default_llm_probe),
-        engine_factory=lambda _: engine,
+        engine_factory=lambda _: application_engine,
+        health_engine_factory=lambda _: health_engine,
     )
 
     with TestClient(app) as client:
         assert client.get("/api/v1/health/database").status_code == 200
 
-    assert disposed == [engine]
+    assert disposed == ["health", "app"]
 
 
 def test_connection_dependency_closes_after_handler_failure(tmp_path: Path) -> None:
@@ -733,6 +767,7 @@ def test_connection_dependency_closes_after_handler_failure(tmp_path: Path) -> N
         make_settings(tmp_path),
         HealthProbeRegistry(default_llm_probe),
         engine_factory=lambda _: engine,
+        health_engine_factory=sqlite_engine,
     )
 
     @app.get("/_test/connection")
@@ -746,7 +781,7 @@ def test_connection_dependency_closes_after_handler_failure(tmp_path: Path) -> N
     assert len(checked_in) == 1
 
 
-def test_default_postgres_engine_has_bounded_connect_timeout(
+def test_default_application_engine_does_not_cap_domain_statement_duration(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -766,6 +801,37 @@ def test_default_postgres_engine_has_bounded_connect_timeout(
             settings.database_url,
             {
                 "pool_pre_ping": True,
+                "connect_args": {"connect_timeout": 1},
+            },
+        )
+    ]
+
+
+def test_default_health_engine_bounds_connect_statement_and_pool_checkout(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls: list[tuple[str, dict[str, object]]] = []
+    sentinel = object()
+
+    def capture_create_engine(url: str, **kwargs: object) -> object:
+        calls.append((url, kwargs))
+        return sentinel
+
+    monkeypatch.setattr(app_db, "create_engine", capture_create_engine)
+    settings = make_settings(tmp_path)
+    health_factory = getattr(app_db, "create_health_engine_from_settings", None)
+
+    assert health_factory is not None
+    assert health_factory(settings) is sentinel
+    assert calls == [
+        (
+            settings.database_url,
+            {
+                "pool_pre_ping": True,
+                "pool_size": 1,
+                "max_overflow": 0,
+                "pool_timeout": 0.5,
                 "connect_args": {
                     "connect_timeout": 1,
                     "options": "-c statement_timeout=750",
@@ -775,11 +841,73 @@ def test_default_postgres_engine_has_bounded_connect_timeout(
     ]
 
 
+def test_database_health_uses_one_bounded_health_pool_and_disposes_both_engines(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(health_routes, "PROBE_TIMEOUT_S", 0.2)
+    application_engine = create_engine(
+        "sqlite://",
+        poolclass=QueuePool,
+        pool_size=1,
+        max_overflow=0,
+        connect_args={"check_same_thread": False},
+    )
+    health_engine = create_engine(
+        "sqlite://",
+        poolclass=QueuePool,
+        pool_size=1,
+        max_overflow=0,
+        pool_timeout=0.02,
+        connect_args={"check_same_thread": False},
+    )
+    factory_calls: list[str] = []
+    disposed: list[str] = []
+    event.listen(application_engine, "engine_disposed", lambda _: disposed.append("app"))
+    event.listen(health_engine, "engine_disposed", lambda _: disposed.append("health"))
+
+    def application_factory(_: Settings) -> Engine:
+        factory_calls.append("app")
+        return application_engine
+
+    def health_factory(_: Settings) -> Engine:
+        factory_calls.append("health")
+        return health_engine
+
+    held_health_connection = health_engine.connect()
+    try:
+        app = create_app(
+            make_settings(tmp_path),
+            HealthProbeRegistry(default_llm_probe),
+            engine_factory=application_factory,
+            health_engine_factory=health_factory,
+        )
+        app.state.redis_client = FakeRedis()
+
+        with TestClient(app) as client:
+            started = time.monotonic()
+            first = client.get("/api/v1/health/database")
+            second = client.get("/api/v1/health/database")
+            elapsed = time.monotonic() - started
+
+            assert first.json()["status"] == second.json()["status"] == "unavailable"
+            assert elapsed < 0.2
+            assert factory_calls == ["app", "health"]
+            assert client.app.state.db_engine is application_engine
+            assert client.app.state.health_db_engine is health_engine
+            assert "settings" not in client.app.state._state
+    finally:
+        held_health_connection.close()
+
+    assert disposed == ["health", "app"]
+
+
 def test_api_redis_client_has_subsecond_socket_deadlines(tmp_path: Path) -> None:
     app = create_app(
         make_settings(tmp_path),
         HealthProbeRegistry(default_llm_probe),
         engine_factory=sqlite_engine,
+        health_engine_factory=sqlite_engine,
     )
     kwargs = app.state.redis_client.connection_pool.connection_kwargs
     try:
