@@ -307,20 +307,21 @@ def test_make_exposes_ordered_validated_lifecycle() -> None:
         "api alembic upgrade head"
     ) in migration
 
+    dev = make_recipe("dev", "stop")
+    assert dev.index("./infrastructure/validate-citydb-platform.sh") < dev.index(
+        "docker compose"
+    )
+
     for target, next_target in (
-        ("dev", "stop"),
         ("stop", "logs"),
         ("logs", "test"),
         ("test", "lint"),
+        ("lint", None),
     ):
         recipe = make_recipe(target, next_target)
-        assert recipe.index("./infrastructure/validate-citydb-platform.sh") < recipe.index(
-            "docker compose"
-        )
-    lint = make_recipe("lint")
-    assert lint.index("./infrastructure/validate-citydb-platform.sh") < lint.index(
-        "docker compose"
-    )
+        assert "./infrastructure/validate-citydb-platform.sh" not in recipe
+    assert make_recipe("stop", "logs").strip() == "docker compose down"
+    assert makefile.count("./infrastructure/validate-citydb-platform.sh") == 2
 
 
 def test_containerized_test_and_lint_paths_are_available() -> None:

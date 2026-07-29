@@ -20,21 +20,17 @@ dev:
 	docker compose ps
 
 stop:
-	./infrastructure/validate-citydb-platform.sh
 	docker compose down
 
 logs:
-	./infrastructure/validate-citydb-platform.sh
 	docker compose logs --tail=200 -f
 
 test:
-	./infrastructure/validate-citydb-platform.sh
 	docker compose run --rm api pytest apps/api/tests tests/foundation
 	docker compose run --rm worker pytest apps/worker/tests
 	docker compose run --rm web pnpm test
 
 lint:
-	./infrastructure/validate-citydb-platform.sh
 	docker compose run --rm api ruff check apps/api apps/worker tests
 	docker compose run --rm web pnpm lint
 	docker compose run --rm web pnpm typecheck
