@@ -1,23 +1,37 @@
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.engine import Engine
 from starlette.middleware.base import RequestResponseEndpoint
 
-from app.db import configure_application_engine
+from app.db import create_engine_from_settings
 from app.health_contracts import HealthProbeRegistry, default_health_probes
 from app.routes.health import router as health_router
 from app.settings import Settings
 
+EngineFactory = Callable[[Settings], Engine]
+
 
 def create_app(
-    settings: Settings | None = None,
-    probes: HealthProbeRegistry | None = None,
+    settings: Settings,
+    probes: HealthProbeRegistry,
+    *,
+    engine_factory: EngineFactory = create_engine_from_settings,
 ) -> FastAPI:
-    settings = settings or Settings()
-    app = FastAPI()
-    configure_application_engine(settings)
-    app.state.health_probes = probes or default_health_probes
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.db_engine = engine_factory(app.state.settings)
+        try:
+            yield
+        finally:
+            app.state.db_engine.dispose()
+
+    app = FastAPI(lifespan=lifespan)
+    app.state.settings = settings
+    app.state.health_probes = probes
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.allowed_origins),
@@ -39,4 +53,4 @@ def create_app(
     return app
 
 
-app = create_app()
+app = create_app(Settings(), default_health_probes)

@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -10,11 +11,11 @@ from app.health_contracts import HealthComponent, HealthProbeRegistry, HealthRes
 router = APIRouter(prefix="/api/v1", tags=["health"])
 
 
-def database_health() -> HealthComponent:
-    connection = get_connection()
+def database_health(request: Request) -> HealthComponent:
+    connections = get_connection(request)
     try:
-        next(connection).execute(text("SELECT 1"))
-    except SQLAlchemyError:
+        next(connections).execute(text("SELECT 1"))
+    except (RuntimeError, SQLAlchemyError):
         return HealthComponent(
             service="database",
             status="unavailable",
@@ -22,7 +23,7 @@ def database_health() -> HealthComponent:
             checked_at=datetime.now(UTC),
         )
     finally:
-        connection.close()
+        connections.close()
     return HealthComponent(
         service="database",
         status="ok",
@@ -46,15 +47,15 @@ def probes(request: Request) -> HealthProbeRegistry:
 
 @router.get("/health", response_model=HealthResponse)
 async def health(request: Request) -> HealthResponse:
-    database = database_health()
+    database = await run_in_threadpool(database_health, request)
     services = [database, worker_health(), await probes(request).llm()]
     status = "ok" if database.status == "ok" else "degraded"
     return HealthResponse(status=status, services=services)
 
 
 @router.get("/health/database", response_model=HealthComponent)
-def database() -> HealthComponent:
-    return database_health()
+def database(request: Request) -> HealthComponent:
+    return database_health(request)
 
 
 @router.get("/health/worker", response_model=HealthComponent)

@@ -1,27 +1,89 @@
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
-
+from app.db import get_connection
 from app.health_contracts import HealthComponent, HealthProbeRegistry, default_llm_probe
 from app.main import create_app
 from app.settings import Settings
+from fastapi import Depends
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from sqlalchemy import create_engine, event
+from sqlalchemy.engine import Connection, Engine
+
+
+def make_settings(tmp_path: Path, **overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "storage_root": tmp_path,
+        "database_url": "postgresql+psycopg://owlcity_api:api-secret@db:5432/citydb",
+        "migration_database_url": "postgresql+psycopg://postgres:migration-secret@db:5432/citydb",
+        "redis_url": "redis://redis:6379/0",
+        "allowed_origins": ("http://localhost:3000",),
+        "ollama_base_url": "http://host.docker.internal:11434",
+        "ollama_model": "qwen2.5:3b",
+        "worker_heartbeat_ttl_s": 30,
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+def sqlite_engine(_: Settings) -> Engine:
+    return create_engine("sqlite://", connect_args={"check_same_thread": False})
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> TestClient:
-    settings = Settings(
-        storage_root=tmp_path,
-        database_url="sqlite://",
-        migration_database_url="postgresql+psycopg://migration.example/owlcity",
-        redis_url="redis://redis.invalid:6379/0",
-        allowed_origins=("http://localhost:3000",),
-        ollama_base_url="http://ollama.invalid:11434",
-        ollama_model="qwen2.5:3b",
-        worker_heartbeat_ttl_s=30,
-    )
-    return TestClient(create_app(settings, HealthProbeRegistry(default_llm_probe)))
+def client(tmp_path: Path) -> Iterator[TestClient]:
+    with TestClient(
+        create_app(
+            make_settings(tmp_path),
+            HealthProbeRegistry(default_llm_probe),
+            engine_factory=sqlite_engine,
+        )
+    ) as test_client:
+        yield test_client
+
+
+def test_settings_require_explicit_runtime_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "STORAGE_ROOT",
+        "DATABASE_URL",
+        "REDIS_URL",
+        "ALLOWED_ORIGINS",
+        "OLLAMA_BASE_URL",
+        "OLLAMA_MODEL",
+        "WORKER_HEARTBEAT_TTL_S",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    (
+        {"database_url": "postgresql+psycopg://postgres:secret@db:5432/citydb"},
+        {"database_url": "mysql://owlcity_api:secret@db:3306/citydb"},
+        {"migration_database_url": "postgresql+psycopg://owlcity_api:secret@db:5432/citydb"},
+        {"migration_database_url": "postgresql+psycopg://postgres:secret@db:5432/other"},
+        {"redis_url": "https://redis.example"},
+        {"ollama_base_url": "redis://ollama.example"},
+        {"allowed_origins": ("*",)},
+        {"allowed_origins": ("https://example.com",)},
+        {"worker_heartbeat_ttl_s": 0},
+    ),
+)
+def test_settings_reject_unsafe_values(tmp_path: Path, overrides: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        make_settings(tmp_path, **overrides)
+
+
+def test_migration_url_must_be_explicit_and_distinct(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path, migration_database_url=None)
+
+    with pytest.raises(ValueError, match="MIGRATION_DATABASE_URL"):
+        settings.require_migration_database_url()
 
 
 def test_health_routes_are_get_only(client: TestClient) -> None:
@@ -35,6 +97,18 @@ def test_health_routes_are_get_only(client: TestClient) -> None:
         assert client.post(path).status_code == 405
 
 
+def test_aggregate_health_has_exact_services_and_worker_degradation(client: TestClient) -> None:
+    response = client.get("/api/v1/health")
+
+    assert response.json()["status"] == "ok"
+    assert [service["service"] for service in response.json()["services"]] == [
+        "database",
+        "worker",
+        "llm",
+    ]
+    assert response.json()["services"][1]["status"] == "degraded"
+
+
 def test_llm_degradation_does_not_fail_api_health(client: TestClient) -> None:
     llm = client.get("/api/v1/health/llm").json()
     overall = client.get("/api/v1/health").json()
@@ -43,28 +117,29 @@ def test_llm_degradation_does_not_fail_api_health(client: TestClient) -> None:
     assert "ollama pull qwen2.5:3b" in llm["detail"]
 
 
-def test_database_failure_is_visible_without_failing_the_health_route(tmp_path: Path) -> None:
-    settings = Settings(
-        storage_root=tmp_path,
-        database_url=f"sqlite:///{tmp_path / 'missing' / 'health.db'}",
-        migration_database_url="postgresql+psycopg://migration.example/owlcity",
-        redis_url="redis://redis.invalid:6379/0",
-        allowed_origins=("http://localhost:3000",),
-        ollama_base_url="http://ollama.invalid:11434",
-        ollama_model="qwen2.5:3b",
-        worker_heartbeat_ttl_s=30,
+def test_database_failure_is_generic_and_degrades_health(tmp_path: Path) -> None:
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'missing' / 'health.db'}",
+        connect_args={"check_same_thread": False},
     )
-    client = TestClient(create_app(settings, HealthProbeRegistry(default_llm_probe)))
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(default_llm_probe),
+        engine_factory=lambda _: engine,
+    )
 
-    database = client.get("/api/v1/health/database")
-    overall = client.get("/api/v1/health")
+    with TestClient(app) as client:
+        database = client.get("/api/v1/health/database")
+        overall = client.get("/api/v1/health")
 
     assert database.status_code == 200
     assert database.json()["status"] == "unavailable"
+    assert database.json()["detail"] == "Database tidak tersedia"
+    assert str(tmp_path) not in database.text
     assert overall.json()["status"] == "degraded"
 
 
-def test_health_uses_injected_llm_probe_and_emits_correlation_id(tmp_path: Path) -> None:
+def test_health_uses_injected_llm_probe_and_correlation_id(tmp_path: Path) -> None:
     async def available_llm() -> HealthComponent:
         return HealthComponent(
             service="llm",
@@ -73,23 +148,102 @@ def test_health_uses_injected_llm_probe_and_emits_correlation_id(tmp_path: Path)
             checked_at=datetime.now(UTC),
         )
 
-    settings = Settings(
-        storage_root=tmp_path,
-        database_url="sqlite://",
-        migration_database_url="postgresql+psycopg://migration.example/owlcity",
-        redis_url="redis://redis.invalid:6379/0",
-        allowed_origins=("http://localhost:3000",),
-        ollama_base_url="http://ollama.invalid:11434",
-        ollama_model="qwen2.5:3b",
-        worker_heartbeat_ttl_s=30,
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(available_llm),
+        engine_factory=sqlite_engine,
     )
-    injected_client = TestClient(create_app(settings, HealthProbeRegistry(available_llm)))
-
-    response = injected_client.get(
-        "/api/v1/health/llm",
-        headers={"Origin": "http://localhost:3000", "X-Correlation-ID": "test-request"},
-    )
+    with TestClient(app) as injected_client:
+        response = injected_client.get(
+            "/api/v1/health/llm",
+            headers={"Origin": "http://localhost:3000", "X-Correlation-ID": "test-request"},
+        )
 
     assert response.json()["status"] == "ok"
     assert response.headers["X-Correlation-ID"] == "test-request"
     assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
+
+
+def test_health_does_not_allow_unconfigured_cors_origin(client: TestClient) -> None:
+    response = client.get("/api/v1/health", headers={"Origin": "https://example.com"})
+
+    assert "access-control-allow-origin" not in response.headers
+
+
+def test_llm_registry_normalizes_wrong_service_probe(tmp_path: Path) -> None:
+    async def wrong_service() -> HealthComponent:
+        return HealthComponent(
+            service="database",
+            status="ok",
+            detail="wrong service",
+            checked_at=datetime.now(UTC),
+        )
+
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(wrong_service),
+        engine_factory=sqlite_engine,
+    )
+    with TestClient(app) as client:
+        component = client.get("/api/v1/health/llm").json()
+
+    assert component["service"] == "llm"
+    assert component["status"] == "degraded"
+
+
+def test_each_app_owns_its_engine(tmp_path: Path) -> None:
+    first_engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    second_engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    first_app = create_app(
+        make_settings(tmp_path / "first"),
+        HealthProbeRegistry(default_llm_probe),
+        engine_factory=lambda _: first_engine,
+    )
+    second_app = create_app(
+        make_settings(tmp_path / "second"),
+        HealthProbeRegistry(default_llm_probe),
+        engine_factory=lambda _: second_engine,
+    )
+
+    with TestClient(first_app) as first, TestClient(second_app) as second:
+        assert first.get("/api/v1/health/database").json()["status"] == "ok"
+        assert second.get("/api/v1/health/database").json()["status"] == "ok"
+        assert first.app.state.db_engine is first_engine
+        assert second.app.state.db_engine is second_engine
+
+
+def test_engine_is_disposed_on_shutdown(tmp_path: Path) -> None:
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    disposed: list[Engine] = []
+    event.listen(engine, "engine_disposed", disposed.append)
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(default_llm_probe),
+        engine_factory=lambda _: engine,
+    )
+
+    with TestClient(app) as client:
+        assert client.get("/api/v1/health/database").status_code == 200
+
+    assert disposed == [engine]
+
+
+def test_connection_dependency_closes_after_handler_failure(tmp_path: Path) -> None:
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    checked_in: list[Connection] = []
+    event.listen(engine, "checkin", lambda connection, _: checked_in.append(connection))
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(default_llm_probe),
+        engine_factory=lambda _: engine,
+    )
+
+    @app.get("/_test/connection")
+    def fail_after_connection(_: Connection = Depends(get_connection)) -> None:
+        raise RuntimeError("handler failed")
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get("/_test/connection")
+
+    assert response.status_code == 500
+    assert len(checked_in) == 1

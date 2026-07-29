@@ -46,6 +46,8 @@ services:
       STORAGE_ROOT: /workspace/storage
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      WORKER_HEARTBEAT_TTL_S: ${WORKER_HEARTBEAT_TTL_S:-30}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

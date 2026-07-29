@@ -40,7 +40,15 @@ class HealthProbeRegistry:
         self._llm_probe = probe
 
     async def llm(self) -> HealthComponent:
-        return await self._llm_probe()
+        component = await self._llm_probe()
+        if component.service == "llm":
+            return component
+        return HealthComponent(
+            service="llm",
+            status="degraded",
+            detail="Probe LLM tidak valid",
+            checked_at=datetime.now(UTC),
+        )
 
 
 default_health_probes = HealthProbeRegistry(default_llm_probe)
