@@ -244,6 +244,19 @@ def test_interrupt_running_jobs_is_atomic_and_repeatable(
     assert repository.interrupt_running_jobs() == 0
 
 
+def test_queued_job_recovery_query_is_read_only_and_deterministic(
+    engine: Engine, repository: JobRepository, queued_job_id: UUID
+) -> None:
+    second_job_id = uuid4()
+    insert_job(engine, second_job_id)
+    insert_job(engine, uuid4(), status="completed")
+
+    assert repository.queued_job_ids() == tuple(sorted((queued_job_id, second_job_id)))
+    assert repository.queued_job_ids() == tuple(sorted((queued_job_id, second_job_id)))
+    assert job_status(engine, queued_job_id) == "queued"
+    assert job_status(engine, second_job_id) == "queued"
+
+
 def test_cancellation_requested_reads_durable_flag(
     engine: Engine, repository: JobRepository, queued_job_id: UUID
 ) -> None:

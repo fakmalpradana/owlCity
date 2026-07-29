@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from redis import Redis
 from sqlalchemy.engine import Engine
 from starlette.middleware.base import RequestResponseEndpoint
 
@@ -30,10 +31,18 @@ def create_app(
         try:
             yield
         finally:
-            app.state.db_engine.dispose()
+            try:
+                app.state.redis_client.close()
+            finally:
+                app.state.db_engine.dispose()
 
     app = FastAPI(lifespan=lifespan)
     app.state.health_probes = health_probes
+    app.state.redis_client = Redis.from_url(
+        runtime_settings.redis_url,
+        socket_connect_timeout=3,
+        socket_timeout=3,
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(runtime_settings.allowed_origins),

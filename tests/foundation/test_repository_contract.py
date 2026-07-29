@@ -102,6 +102,36 @@ def test_compose_has_one_database_authority_and_all_healthchecks() -> None:
     assert "ollama" not in services
 
 
+def test_every_compose_healthcheck_uses_the_exact_service_contract() -> None:
+    services = compose()["services"]
+    assert services["db"]["healthcheck"]["test"] == [
+        "CMD-SHELL",
+        "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB",
+    ]
+    assert services["redis"]["healthcheck"]["test"] == ["CMD", "redis-cli", "ping"]
+    assert services["api"]["healthcheck"]["test"] == [
+        "CMD",
+        "python",
+        "-c",
+        (
+            "import urllib.request; "
+            "urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"
+        ),
+    ]
+    assert services["worker"]["healthcheck"]["test"] == [
+        "CMD",
+        "python3",
+        "-m",
+        "worker.healthcheck",
+    ]
+    assert services["web"]["healthcheck"]["test"] == [
+        "CMD",
+        "node",
+        "-e",
+        "fetch('http://127.0.0.1:3000').then(r=>{if(!r.ok)process.exit(1)})",
+    ]
+
+
 def test_compose_pins_database_redis_ports_mounts_and_srid() -> None:
     services = compose()["services"]
     db = services["db"]

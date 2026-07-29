@@ -266,6 +266,16 @@ class JobRepository:
                 _insert_event(connection, row, "terminal")
             return len(rows)
 
+    def queued_job_ids(self) -> tuple[UUID, ...]:
+        with self._engine.connect() as connection:
+            return tuple(
+                connection.execute(
+                    select(_job.c.job_id)
+                    .where(_job.c.status == "queued")
+                    .order_by(_job.c.job_id)
+                ).scalars()
+            )
+
     def events_after(self, job_id: UUID, event_id: int) -> tuple[JobEvent, ...]:
         with self._engine.connect() as connection:
             rows = (

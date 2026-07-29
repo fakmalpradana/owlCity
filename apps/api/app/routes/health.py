@@ -4,6 +4,7 @@ from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from worker.healthcheck import check_heartbeat
 
 from app.db import get_connection
 from app.health_contracts import HealthComponent, HealthProbeRegistry, HealthResponse
@@ -32,12 +33,44 @@ def database_health(request: Request) -> HealthComponent:
     )
 
 
-def worker_health() -> HealthComponent:
+def redis_health(request: Request) -> HealthComponent:
+    try:
+        available = request.app.state.redis_client.ping()
+    except Exception:
+        available = False
+    if available is not True:
+        return HealthComponent(
+            service="redis",
+            status="unavailable",
+            detail="Redis tidak tersedia",
+            checked_at=datetime.now(UTC),
+        )
+    return HealthComponent(
+        service="redis",
+        status="ok",
+        detail="Redis tersedia",
+        checked_at=datetime.now(UTC),
+    )
+
+
+def worker_health(request: Request) -> HealthComponent:
+    result = check_heartbeat(
+        request.app.state.redis_client,
+        now=datetime.now(UTC),
+    )
+    if result.status != "ok":
+        return HealthComponent(
+            service="worker",
+            status="unavailable",
+            detail="Worker heartbeat tidak tersedia",
+            checked_at=datetime.now(UTC),
+        )
     return HealthComponent(
         service="worker",
-        status="degraded",
-        detail="Worker heartbeat belum tersedia",
+        status="ok",
+        detail="Worker tersedia",
         checked_at=datetime.now(UTC),
+        metadata={"concurrency": 1},
     )
 
 
@@ -48,8 +81,14 @@ def probes(request: Request) -> HealthProbeRegistry:
 @router.get("/health", response_model=HealthResponse)
 async def health(request: Request) -> HealthResponse:
     database = await run_in_threadpool(database_health, request)
-    services = [database, worker_health(), await probes(request).llm()]
-    status = "ok" if database.status == "ok" else "degraded"
+    redis = await run_in_threadpool(redis_health, request)
+    worker = await run_in_threadpool(worker_health, request)
+    services = [database, redis, worker, await probes(request).llm()]
+    status = (
+        "ok"
+        if database.status == "ok" and redis.status == "ok"
+        else "degraded"
+    )
     return HealthResponse(status=status, services=services)
 
 
@@ -59,8 +98,8 @@ def database(request: Request) -> HealthComponent:
 
 
 @router.get("/health/worker", response_model=HealthComponent)
-def worker() -> HealthComponent:
-    return worker_health()
+def worker(request: Request) -> HealthComponent:
+    return worker_health(request)
 
 
 @router.get("/health/llm", response_model=HealthComponent)

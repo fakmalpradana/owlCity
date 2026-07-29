@@ -14,5 +14,5 @@ COPY requirements.lock .
 RUN pip install --no-cache-dir --require-hashes --no-deps --requirement requirements.lock
 COPY --chown=10001:10001 . .
 
-ENV PYTHONPATH=/workspace/apps/api
+ENV PYTHONPATH=/workspace/apps/api:/workspace/apps/worker
 USER 10001:10001

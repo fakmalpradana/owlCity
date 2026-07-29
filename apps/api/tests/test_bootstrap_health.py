@@ -1,3 +1,4 @@
+import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,6 +13,34 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Connection, Engine
+
+
+class FakeRedis:
+    def __init__(self) -> None:
+        self.available = True
+        self.ping_response = True
+        self.heartbeat: bytes | None = None
+        self.heartbeat_ttl = -2
+
+    def ping(self) -> bool:
+        if not self.available:
+            raise ConnectionError("redis-password=do-not-return")
+        return self.ping_response
+
+    def get(self, key: str) -> bytes | None:
+        assert key == "owlcity:worker:heartbeat"
+        if not self.available:
+            raise ConnectionError("redis-password=do-not-return")
+        return self.heartbeat
+
+    def ttl(self, key: str) -> int:
+        assert key == "owlcity:worker:heartbeat"
+        if not self.available:
+            raise ConnectionError("redis-password=do-not-return")
+        return self.heartbeat_ttl
+
+    def close(self) -> None:
+        pass
 
 
 def make_settings(tmp_path: Path, **overrides: object) -> Settings:
@@ -35,13 +64,13 @@ def sqlite_engine(_: Settings) -> Engine:
 
 @pytest.fixture
 def client(tmp_path: Path) -> Iterator[TestClient]:
-    with TestClient(
-        create_app(
-            make_settings(tmp_path),
-            HealthProbeRegistry(default_llm_probe),
-            engine_factory=sqlite_engine,
-        )
-    ) as test_client:
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(default_llm_probe),
+        engine_factory=sqlite_engine,
+    )
+    app.state.redis_client = FakeRedis()
+    with TestClient(app) as test_client:
         yield test_client
 
 
@@ -129,10 +158,54 @@ def test_aggregate_health_has_exact_services_and_worker_degradation(client: Test
     assert response.json()["status"] == "ok"
     assert [service["service"] for service in response.json()["services"]] == [
         "database",
+        "redis",
         "worker",
         "llm",
     ]
-    assert response.json()["services"][1]["status"] == "degraded"
+    assert response.json()["services"][2]["status"] == "unavailable"
+
+
+def test_valid_worker_heartbeat_is_reported_without_exposing_worker_id(
+    client: TestClient,
+) -> None:
+    redis = client.app.state.redis_client
+    redis.heartbeat = json.dumps(
+        {
+            "workerId": "worker-secret-hostname",
+            "concurrency": 1,
+            "lastSeen": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        }
+    ).encode()
+    redis.heartbeat_ttl = 30
+
+    response = client.get("/api/v1/health/worker")
+
+    assert response.json()["status"] == "ok"
+    assert response.json()["metadata"] == {"concurrency": 1}
+    assert "worker-secret-hostname" not in response.text
+
+
+def test_redis_failure_degrades_composite_health_without_exposing_error(
+    client: TestClient,
+) -> None:
+    client.app.state.redis_client.available = False
+
+    response = client.get("/api/v1/health")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "degraded"
+    assert response.json()["services"][1]["status"] == "unavailable"
+    assert "do-not-return" not in response.text
+
+
+def test_non_pong_redis_response_degrades_composite_health(client: TestClient) -> None:
+    client.app.state.redis_client.ping_response = False
+
+    response = client.get("/api/v1/health")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "degraded"
+    assert response.json()["services"][1]["status"] == "unavailable"
 
 
 def test_llm_degradation_does_not_fail_api_health(client: TestClient) -> None:
@@ -153,6 +226,7 @@ def test_database_failure_is_generic_and_degrades_health(tmp_path: Path) -> None
         HealthProbeRegistry(default_llm_probe),
         engine_factory=lambda _: engine,
     )
+    app.state.redis_client = FakeRedis()
 
     with TestClient(app) as client:
         database = client.get("/api/v1/health/database")
