@@ -1,0 +1,115 @@
+services:
+  db:
+    image: ${CITYDB_IMAGE:-owlcity/3dcitydb-pg:5.1.0-arm64}
+    platform: ${CITYDB_PLATFORM:-linux/arm64}
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-citydb}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-owlcity-postgres-dev}
+      OWL_API_DB_PASSWORD: ${OWL_API_DB_PASSWORD:-owlcity-api-dev}
+      OWL_WORKER_DB_PASSWORD: ${OWL_WORKER_DB_PASSWORD:-owlcity-worker-dev}
+      OWL_READER_DB_PASSWORD: ${OWL_READER_DB_PASSWORD:-owlcity-reader-dev}
+      SRID: "4326"
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - citydb_data:/var/lib/postgresql/data
+      - ./infrastructure/database/001-roles.sh:/docker-entrypoint-initdb.d/001-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  redis:
+    image: redis:7.4.5-alpine@sha256:bb186d083732f669da90be8b0f975a37812b15e913465bb14d845db72a4e3e08
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  api:
+    image: owlcity/api:dev
+    build:
+      context: .
+      dockerfile: infrastructure/docker/api.Dockerfile
+    user: "10001:10001"
+    environment:
+      DATABASE_URL: postgresql+psycopg://owlcity_api:${OWL_API_DB_PASSWORD:-owlcity-api-dev}@db:5432/${POSTGRES_DB:-citydb}
+      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-owlcity-postgres-dev}@db:5432/${POSTGRES_DB:-citydb}
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_ROOT: /workspace/storage
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    volumes:
+      - ./storage:/workspace/storage
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  worker:
+    image: owlcity/worker:dev
+    build:
+      context: .
+      dockerfile: infrastructure/docker/worker.Dockerfile
+    user: "10001:10001"
+    environment:
+      DATABASE_URL: postgresql+psycopg://owlcity_worker:${OWL_WORKER_DB_PASSWORD:-owlcity-worker-dev}@db:5432/${POSTGRES_DB:-citydb}
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_ROOT: /workspace/storage
+      WORKER_CONCURRENCY: "1"
+    volumes:
+      - ./storage:/workspace/storage
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["python", "-m", "worker.main"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "worker.healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  web:
+    image: owlcity/web:dev
+    build:
+      context: .
+      dockerfile: infrastructure/docker/web.Dockerfile
+    user: "10001:10001"
+    environment:
+      API_BASE_URL: http://api:8000
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    command: ["pnpm", "dev", "--hostname", "0.0.0.0"]
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:3000"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  citydb_data:
+  redis_data:
