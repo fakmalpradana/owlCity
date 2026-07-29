@@ -1,6 +1,6 @@
 # OwlCity MVP Design Specification
 
-**Status:** Awaiting user review
+**Status:** Approved for implementation
 **Date:** 2026-07-29  
 **Scope:** Local-first, production-shaped MVP for semantic 3D city-model management
 
