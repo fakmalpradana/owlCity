@@ -1,0 +1,373 @@
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import cast
+from uuid import UUID, uuid4
+
+import pytest
+from app import queue as api_queue
+from sqlalchemy import Engine, create_engine, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.pool import StaticPool
+from worker.job_repository import JobRepository
+from worker.queue import RedisJobQueue
+from worker.runtime import JobHandler, SerialWorker
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+def engine() -> AsyncIterator[Engine]:
+    database = create_engine(
+        "sqlite+pysqlite://",
+        poolclass=StaticPool,
+    )
+    with database.begin() as connection:
+        connection.exec_driver_sql("ATTACH DATABASE ':memory:' AS app")
+        connection.exec_driver_sql(
+            """
+            CREATE TABLE app.job (
+                job_id TEXT PRIMARY KEY,
+                type TEXT NOT NULL,
+                dataset_id TEXT,
+                status TEXT NOT NULL,
+                progress INTEGER NOT NULL CHECK (progress BETWEEN 0 AND 100),
+                phase TEXT NOT NULL,
+                message TEXT NOT NULL,
+                error JSON,
+                cancellation_requested BOOLEAN NOT NULL DEFAULT 0,
+                started_at TIMESTAMP,
+                finished_at TIMESTAMP
+            )
+            """
+        )
+        connection.exec_driver_sql(
+            """
+            CREATE TABLE app.job_event (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('snapshot', 'progress', 'terminal')),
+                status TEXT NOT NULL,
+                progress INTEGER NOT NULL CHECK (progress BETWEEN 0 AND 100),
+                phase TEXT NOT NULL,
+                message TEXT NOT NULL,
+                error JSON,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (job_id) REFERENCES job(job_id) ON DELETE CASCADE
+            )
+            """
+        )
+    yield database
+    database.dispose()
+
+
+@pytest.fixture
+def repository(engine: Engine) -> JobRepository:
+    return JobRepository(engine)
+
+
+@pytest.fixture
+def queued_job_id(engine: Engine) -> UUID:
+    job_id = uuid4()
+    insert_job(engine, job_id)
+    return job_id
+
+
+def insert_job(
+    engine: Engine,
+    job_id: UUID,
+    *,
+    job_type: str = "import",
+    status: str = "queued",
+    cancellation_requested: bool = False,
+) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO app.job (
+                    job_id, type, status, progress, phase, message,
+                    cancellation_requested
+                ) VALUES (
+                    :job_id, :job_type, :status, 0, 'queued', 'Menunggu',
+                    :cancellation_requested
+                )
+                """
+            ),
+            {
+                "job_id": job_id.hex,
+                "job_type": job_type,
+                "status": status,
+                "cancellation_requested": cancellation_requested,
+            },
+        )
+
+
+def job_status(engine: Engine, job_id: UUID) -> str:
+    with engine.connect() as connection:
+        return cast(
+            str,
+            connection.execute(
+                text("SELECT status FROM app.job WHERE job_id = :job_id"),
+                {"job_id": job_id.hex},
+            ).scalar_one(),
+        )
+
+
+class MemoryQueue:
+    def __init__(self) -> None:
+        self._jobs: list[UUID] = []
+
+    async def push(self, job_id: UUID) -> None:
+        self._jobs.append(job_id)
+
+    async def dequeue(self, timeout_s: int = 5) -> UUID | None:
+        del timeout_s
+        return self._jobs.pop(0) if self._jobs else None
+
+
+@dataclass
+class RuntimeFixture:
+    queue: MemoryQueue
+    worker: SerialWorker
+    handler_calls: list[UUID]
+
+
+@pytest.fixture
+def runtime(repository: JobRepository) -> RuntimeFixture:
+    queue = MemoryQueue()
+    handler_calls: list[UUID] = []
+
+    async def handle(snapshot, job_repository) -> None:
+        del job_repository
+        handler_calls.append(snapshot.job_id)
+
+    worker = SerialWorker(
+        cast(RedisJobQueue, queue),
+        repository,
+        {"import": cast(JobHandler, handle)},
+    )
+    return RuntimeFixture(queue, worker, handler_calls)
+
+
+@pytest.mark.anyio
+async def test_duplicate_redis_delivery_claims_job_once(
+    runtime: RuntimeFixture, queued_job_id: UUID
+) -> None:
+    await runtime.queue.push(queued_job_id)
+    await runtime.queue.push(queued_job_id)
+
+    assert await runtime.worker.run_once() is True
+    assert await runtime.worker.run_once() is True
+    assert runtime.handler_calls == [queued_job_id]
+
+
+def test_transition_updates_job_and_event_in_one_transaction(
+    repository: JobRepository, queued_job_id: UUID
+) -> None:
+    claimed = repository.claim(queued_job_id)
+    assert claimed is not None
+
+    completed = repository.transition(
+        claimed.job_id, "completed", 100, "completed", "Selesai"
+    )
+    events = repository.events_after(claimed.job_id, 0)
+
+    assert completed.status == "completed"
+    assert [event.kind for event in events] == ["progress", "terminal"]
+    assert events[-1].message == "Selesai"
+
+
+def test_transition_rolls_back_job_when_event_insert_fails(
+    engine: Engine, repository: JobRepository, queued_job_id: UUID
+) -> None:
+    assert repository.claim(queued_job_id) is not None
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            """
+            CREATE TRIGGER app.reject_terminal
+            BEFORE INSERT ON job_event
+            WHEN NEW.kind = 'terminal'
+            BEGIN
+                SELECT RAISE(ABORT, 'terminal event rejected');
+            END
+            """
+        )
+
+    with pytest.raises(IntegrityError, match="terminal event rejected"):
+        repository.transition(
+            queued_job_id, "completed", 100, "completed", "Selesai"
+        )
+
+    assert job_status(engine, queued_job_id) == "running"
+    assert [event.kind for event in repository.events_after(queued_job_id, 0)] == [
+        "progress"
+    ]
+
+
+def test_illegal_transition_changes_neither_job_nor_events(
+    engine: Engine, repository: JobRepository, queued_job_id: UUID
+) -> None:
+    with pytest.raises(ValueError, match="queued -> completed"):
+        repository.transition(
+            queued_job_id, "completed", 100, "completed", "Tidak sah"
+        )
+
+    assert job_status(engine, queued_job_id) == "queued"
+    assert repository.events_after(queued_job_id, 0) == ()
+
+
+def test_interrupt_running_jobs_is_atomic_and_repeatable(
+    engine: Engine, repository: JobRepository, queued_job_id: UUID
+) -> None:
+    running_job_id = uuid4()
+    insert_job(engine, running_job_id, status="running")
+
+    assert repository.interrupt_running_jobs() == 1
+    assert job_status(engine, running_job_id) == "interrupted"
+    assert job_status(engine, queued_job_id) == "queued"
+    interrupted_events = repository.events_after(running_job_id, 0)
+    assert [event.kind for event in interrupted_events] == ["terminal"]
+    assert interrupted_events[0].error == {
+        "code": "WORKER_INTERRUPTED",
+        "retryEligible": True,
+    }
+    assert repository.interrupt_running_jobs() == 0
+
+
+def test_cancellation_requested_reads_durable_flag(
+    engine: Engine, repository: JobRepository, queued_job_id: UUID
+) -> None:
+    assert repository.is_cancellation_requested(queued_job_id) is False
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE app.job SET cancellation_requested = true "
+                "WHERE job_id = :job_id"
+            ),
+            {"job_id": queued_job_id.hex},
+        )
+    assert repository.is_cancellation_requested(queued_job_id) is True
+
+
+@pytest.mark.anyio
+async def test_cancellation_is_checked_before_handler_dispatch(
+    engine: Engine, repository: JobRepository
+) -> None:
+    job_id = uuid4()
+    insert_job(engine, job_id, cancellation_requested=True)
+    queue = MemoryQueue()
+    await queue.push(job_id)
+    handler_calls: list[UUID] = []
+
+    async def handle(snapshot, job_repository) -> None:
+        del job_repository
+        handler_calls.append(snapshot.job_id)
+
+    worker = SerialWorker(
+        cast(RedisJobQueue, queue),
+        repository,
+        {"import": cast(JobHandler, handle)},
+    )
+
+    assert await worker.run_once() is True
+    assert handler_calls == []
+    assert job_status(engine, job_id) == "cancelled"
+    assert [event.kind for event in repository.events_after(job_id, 0)] == [
+        "progress",
+        "terminal",
+    ]
+
+
+@pytest.mark.anyio
+async def test_missing_handler_records_non_retryable_failure(
+    engine: Engine, repository: JobRepository, queued_job_id: UUID
+) -> None:
+    queue = MemoryQueue()
+    await queue.push(queued_job_id)
+    worker = SerialWorker(cast(RedisJobQueue, queue), repository, {})
+
+    assert await worker.run_once() is True
+    assert job_status(engine, queued_job_id) == "failed"
+    event = repository.events_after(queued_job_id, 0)[-1]
+    assert event.kind == "terminal"
+    assert event.error == {
+        "code": "JOB_HANDLER_MISSING",
+        "retryEligible": False,
+    }
+
+
+@pytest.mark.anyio
+async def test_empty_queue_reports_no_work(
+    repository: JobRepository,
+) -> None:
+    worker = SerialWorker(cast(RedisJobQueue, MemoryQueue()), repository, {})
+    assert await worker.run_once() is False
+
+
+class FakeAsyncRedis:
+    def __init__(self, response: tuple[bytes, bytes] | None) -> None:
+        self.response = response
+        self.calls: list[tuple[str, int]] = []
+
+    async def blpop(
+        self, key: str, timeout: int
+    ) -> tuple[bytes, bytes] | None:
+        self.calls.append((key, timeout))
+        return self.response
+
+
+@pytest.mark.anyio
+async def test_worker_queue_decodes_uuid_from_bound_redis_list() -> None:
+    job_id = uuid4()
+    redis = FakeAsyncRedis((b"owlcity:jobs", str(job_id).encode()))
+    queue = RedisJobQueue(redis)
+
+    assert await queue.dequeue(timeout_s=3) == job_id
+    assert redis.calls == [("owlcity:jobs", 3)]
+
+
+@pytest.mark.anyio
+async def test_worker_queue_timeout_returns_none() -> None:
+    queue = RedisJobQueue(FakeAsyncRedis(None))
+    assert await queue.dequeue() is None
+
+
+class FakeSyncRedis:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def rpush(self, key: str, value: str) -> None:
+        self.calls.append((key, value))
+
+
+def test_api_enqueue_writes_uuid_to_bound_redis_list(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    redis = FakeSyncRedis()
+    redis_urls: list[str] = []
+    monkeypatch.setenv("STORAGE_ROOT", str(tmp_path))
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql+psycopg://owlcity_api:secret@db:5432/citydb",
+    )
+    monkeypatch.setenv("REDIS_URL", "redis://redis:6379/0")
+    monkeypatch.setenv("ALLOWED_ORIGINS", "http://localhost:3000")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://host.docker.internal:11434")
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5:3b")
+    monkeypatch.setenv("WORKER_HEARTBEAT_TTL_S", "30")
+
+    def from_url(url: str) -> FakeSyncRedis:
+        redis_urls.append(url)
+        return redis
+
+    monkeypatch.setattr(api_queue.Redis, "from_url", from_url)
+    job_id = uuid4()
+
+    api_queue.enqueue(job_id)
+
+    assert redis_urls == ["redis://redis:6379/0"]
+    assert redis.calls == [("owlcity:jobs", str(job_id))]
