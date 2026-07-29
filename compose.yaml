@@ -42,7 +42,6 @@ services:
     user: "10001:10001"
     environment:
       DATABASE_URL: postgresql+psycopg://owlcity_api:${OWL_API_DB_PASSWORD:-owlcity-api-dev}@db:5432/${POSTGRES_DB:-citydb}
-      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-owlcity-postgres-dev}@db:5432/${POSTGRES_DB:-citydb}
       REDIS_URL: redis://redis:6379/0
       STORAGE_ROOT: /workspace/storage
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}

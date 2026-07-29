@@ -65,6 +65,14 @@ docker exec "$container_id" pg_isready -U postgres -d citydb >/dev/null
 
 postgres_version="$(docker exec "$container_id" psql -U postgres -d citydb -Atqc 'SHOW server_version')"
 postgis_version="$(docker exec "$container_id" psql -U postgres -d citydb -Atqc 'SELECT postgis_full_version()')"
+[[ "$postgres_version" == 17.* ]] || {
+  printf 'PostgreSQL version mismatch: expected major 17, got %s\n' "$postgres_version" >&2
+  exit 1
+}
+[[ "$postgis_version" == *'POSTGIS="3.5.'* ]] || {
+  printf 'PostGIS version mismatch: expected 3.5, got %s\n' "$postgis_version" >&2
+  exit 1
+}
 mkdir -p storage/reports
 export OWLCITY_REPORT_MODE='native-source-build'
 export OWLCITY_REPORT_SOURCE_REF="$source_ref"
