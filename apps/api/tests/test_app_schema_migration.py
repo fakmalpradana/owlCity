@@ -40,6 +40,7 @@ GEOMETRY_TABLES = {
     "building_profile",
 }
 
+
 def _columns(specification: str) -> dict[str, str]:
     return dict(part.split("=", 1) for part in specification.split("|"))
 
@@ -116,10 +117,7 @@ EXPECTED_COLUMNS = {
     "conversation": _columns(
         "conversation_id=UUID NOT NULL|dataset_id=UUID|title=TEXT NOT NULL|"
         "locale=TEXT DEFAULT 'id' NOT NULL|provider=TEXT NOT NULL|model=TEXT NOT NULL|"
-        "active_turn_message_id=UUID|created_at="
-        + UTC_REQUIRED
-        + "|updated_at="
-        + UTC_REQUIRED
+        "active_turn_message_id=UUID|created_at=" + UTC_REQUIRED + "|updated_at=" + UTC_REQUIRED
     ),
     "message": _columns(
         "message_id=UUID NOT NULL|conversation_id=UUID NOT NULL|role=TEXT NOT NULL|"
@@ -160,6 +158,7 @@ EXPECTED_COLUMNS = {
         "bounding_box=geometry(POLYGONZ,4326)|updated_at=" + UTC_REQUIRED
     ),
 }
+
 
 def _constraints(specification: str) -> set[str]:
     return set(specification.split("|"))
@@ -301,8 +300,7 @@ REQUIRED_CONSTRAINTS = {
 }
 
 EXPECTED_INDEXES = {
-    "CREATE INDEX ix_dataset_bounding_box "
-    "ON app.dataset USING gist (bounding_box)",
+    "CREATE INDEX ix_dataset_bounding_box ON app.dataset USING gist (bounding_box)",
     "CREATE UNIQUE INDEX uq_job_retry_successor ON app.job (retry_of_job_id) "
     "WHERE retry_of_job_id IS NOT NULL",
     "CREATE INDEX ix_job_event_job_cursor ON app.job_event (job_id, event_id)",
@@ -325,13 +323,24 @@ EXPECTED_GRANTS = {
     "GRANT USAGE ON SCHEMA app TO owlcity_api, owlcity_worker, owlcity_reader",
     "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA app TO owlcity_api",
     "GRANT SELECT ON app.upload, app.dataset TO owlcity_worker",
+    "GRANT UPDATE (status, object_count, building_count, revision) "
+    "ON app.dataset TO owlcity_worker",
     "GRANT SELECT, INSERT, UPDATE, DELETE ON app.job, app.job_event, "
     "app.dataset_cityobject, app.dataset_statistics, app.logical_building, "
     "app.logical_building_member, app.field_provenance, app.visual_cache, "
     "app.export, app.building_profile TO owlcity_worker",
-    "GRANT USAGE ON SEQUENCE app.job_event_event_id_seq "
-    "TO owlcity_api, owlcity_worker",
+    "GRANT USAGE ON SEQUENCE app.job_event_event_id_seq TO owlcity_api, owlcity_worker",
     "GRANT SELECT ON ALL TABLES IN SCHEMA app TO owlcity_reader",
+    "GRANT USAGE ON SCHEMA citydb, citydb_pkg, public TO owlcity_worker, owlcity_reader",
+    "GRANT SELECT ON ALL TABLES IN SCHEMA citydb TO owlcity_worker, owlcity_reader",
+    "GRANT SELECT ON ALL TABLES IN SCHEMA citydb_pkg TO owlcity_worker, owlcity_reader",
+    "GRANT SELECT ON ALL TABLES IN SCHEMA public TO owlcity_worker, owlcity_reader",
+    "GRANT USAGE, CREATE ON SCHEMA citydb TO owlcity_tool",
+    "GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA citydb TO owlcity_tool",
+    "GRANT USAGE ON SCHEMA citydb_pkg, public TO owlcity_tool",
+    "GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA citydb_pkg TO owlcity_tool",
+    "GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO owlcity_tool",
+    "GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA citydb TO owlcity_tool",
 }
 
 WORKER_CRUD_TABLES = {
@@ -355,9 +364,7 @@ def _normalize(value: str) -> str:
 @pytest.fixture(scope="module")
 def offline_upgrade_sql() -> str:
     previous_url = os.environ.get("MIGRATION_DATABASE_URL")
-    os.environ["MIGRATION_DATABASE_URL"] = (
-        "postgresql+psycopg://postgres:unused@127.0.0.1:1/citydb"
-    )
+    os.environ["MIGRATION_DATABASE_URL"] = "postgresql+psycopg://postgres:unused@127.0.0.1:1/citydb"
     output = io.StringIO()
     try:
         command.upgrade(Config("alembic.ini", output_buffer=output), "head", sql=True)
@@ -371,9 +378,7 @@ def offline_upgrade_sql() -> str:
 
 def _table_parts(sql: str) -> dict[str, tuple[dict[str, str], set[str]]]:
     tables = {}
-    for match in re.finditer(
-        r"CREATE TABLE app\.(\w+) \(\n(.*?)\n\);", sql, flags=re.DOTALL
-    ):
+    for match in re.finditer(r"CREATE TABLE app\.(\w+) \(\n(.*?)\n\);", sql, flags=re.DOTALL):
         columns = {}
         constraints = set()
         for raw_line in match.group(2).splitlines():
@@ -418,10 +423,14 @@ def test_offline_upgrade_emits_exact_least_privilege_grants(
     grants = {
         _normalize(statement)
         for statement in re.findall(
-            r"(?:GRANT|REVOKE) .*?;", offline_upgrade_sql, flags=re.DOTALL
+            r"^(?:GRANT|REVOKE) .*?;",
+            offline_upgrade_sql,
+            flags=re.DOTALL | re.MULTILINE,
         )
     }
     assert grants == EXPECTED_GRANTS
+    normalized = _normalize(offline_upgrade_sql)
+    assert "GRANT CONNECT, TEMP ON DATABASE %I TO owlcity_reader, owlcity_tool" in normalized
 
 
 def test_alembic_environment_is_present() -> None:
@@ -437,9 +446,7 @@ def test_alembic_environment_is_present() -> None:
 def migration_url() -> str:
     url = os.environ.get("MIGRATION_DATABASE_URL")
     if not url:
-        pytest.skip(
-            "live migration verification not run: MIGRATION_DATABASE_URL is not configured"
-        )
+        pytest.skip("live migration verification not run: MIGRATION_DATABASE_URL is not configured")
     return url
 
 
@@ -498,10 +505,7 @@ def test_upgrade_creates_complete_application_schema(
     migrated_connection: sa.Connection,
 ) -> None:
     rows = migrated_connection.execute(
-        text(
-            "SELECT table_name FROM information_schema.tables "
-            "WHERE table_schema = 'app'"
-        )
+        text("SELECT table_name FROM information_schema.tables WHERE table_schema = 'app'")
     ).scalars()
     assert set(rows) == EXPECTED_TABLES
 
@@ -559,10 +563,13 @@ def test_application_envelopes_use_postgis_4326_and_conversation_is_dataset_scop
     migrated_connection: sa.Connection,
 ) -> None:
     for table in GEOMETRY_TABLES:
-        assert migrated_connection.scalar(
-            text("SELECT Find_SRID('app', :table, 'bounding_box')"),
-            {"table": table},
-        ) == 4326
+        assert (
+            migrated_connection.scalar(
+                text("SELECT Find_SRID('app', :table, 'bounding_box')"),
+                {"table": table},
+            )
+            == 4326
+        )
         geometry = migrated_connection.execute(
             text(
                 "SELECT type, coord_dimension FROM geometry_columns "
@@ -698,10 +705,7 @@ def test_fixed_roles_have_only_their_data_privileges(
             {"role": role},
         )
         assert not migrated_connection.scalar(
-            text(
-                "SELECT has_database_privilege("
-                ":role, current_database(), 'CREATE')"
-            ),
+            text("SELECT has_database_privilege(:role, current_database(), 'CREATE')"),
             {"role": role},
         )
 
@@ -724,34 +728,47 @@ def test_fixed_roles_have_only_their_data_privileges(
 
     for table in EXPECTED_TABLES:
         for privilege in data_privileges:
-            assert migrated_connection.scalar(
-                text(
-                    "SELECT has_table_privilege("
-                    "'owlcity_api', :table, :privilege)"
-                ),
-                {"table": f"app.{table}", "privilege": privilege},
-            ) is True
+            assert (
+                migrated_connection.scalar(
+                    text("SELECT has_table_privilege('owlcity_api', :table, :privilege)"),
+                    {"table": f"app.{table}", "privilege": privilege},
+                )
+                is True
+            )
 
             worker_expected = (
                 privilege == "SELECT"
                 if table in {"upload", "dataset"}
                 else table in WORKER_CRUD_TABLES
             )
-            assert migrated_connection.scalar(
-                text(
-                    "SELECT has_table_privilege("
-                    "'owlcity_worker', :table, :privilege)"
-                ),
-                {"table": f"app.{table}", "privilege": privilege},
-            ) is worker_expected
+            assert (
+                migrated_connection.scalar(
+                    text("SELECT has_table_privilege('owlcity_worker', :table, :privilege)"),
+                    {"table": f"app.{table}", "privilege": privilege},
+                )
+                is worker_expected
+            )
 
             assert migrated_connection.scalar(
-                text(
-                    "SELECT has_table_privilege("
-                    "'owlcity_reader', :table, :privilege)"
-                ),
+                text("SELECT has_table_privilege('owlcity_reader', :table, :privilege)"),
                 {"table": f"app.{table}", "privilege": privilege},
             ) is (privilege == "SELECT")
+
+    for column in EXPECTED_COLUMNS["dataset"]:
+        assert migrated_connection.scalar(
+            text("SELECT has_column_privilege('owlcity_worker', 'app.dataset', :column, 'UPDATE')"),
+            {"column": column},
+        ) is (column in {"status", "object_count", "building_count", "revision"})
+
+    assert not migrated_connection.scalar(
+        text("SELECT has_schema_privilege('owlcity_tool', 'app', 'USAGE')")
+    )
+    for table in EXPECTED_TABLES:
+        for privilege in data_privileges:
+            assert not migrated_connection.scalar(
+                text("SELECT has_table_privilege('owlcity_tool', :table, :privilege)"),
+                {"table": f"app.{table}", "privilege": privilege},
+            )
 
     public_acl_count = migrated_connection.scalar(
         text(
@@ -784,11 +801,140 @@ def test_fixed_roles_have_only_their_data_privileges(
         for privilege in ("USAGE", "SELECT", "UPDATE"):
             assert migrated_connection.scalar(
                 text(
-                    "SELECT has_sequence_privilege("
-                    ":role, 'app.job_event_event_id_seq', :privilege)"
+                    "SELECT has_sequence_privilege(:role, 'app.job_event_event_id_seq', :privilege)"
                 ),
                 {"role": role, "privilege": privilege},
             ) is (role in {"owlcity_api", "owlcity_worker"} and privilege == "USAGE")
+
+
+def test_reader_and_tool_have_separate_citydb_authorities(
+    migrated_connection: sa.Connection,
+) -> None:
+    role_flags = migrated_connection.execute(
+        text(
+            "SELECT rolname, rolsuper, rolcreatedb, rolcreaterole, rolreplication "
+            "FROM pg_roles WHERE rolname IN "
+            "('owlcity_api','owlcity_worker','owlcity_reader','owlcity_tool')"
+        )
+    ).all()
+    assert len(role_flags) == 4
+    assert all(not any(flags) for _, *flags in role_flags)
+
+    core_schemas = ("citydb", "citydb_pkg", "public")
+    data_privileges = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE")
+    for schema in core_schemas:
+        for role in ("owlcity_worker", "owlcity_reader"):
+            assert migrated_connection.scalar(
+                text("SELECT has_schema_privilege(:role, :schema, 'USAGE')"),
+                {"role": role, "schema": schema},
+            )
+            assert not migrated_connection.scalar(
+                text("SELECT has_schema_privilege(:role, :schema, 'CREATE')"),
+                {"role": role, "schema": schema},
+            )
+        assert migrated_connection.scalar(
+            text("SELECT has_schema_privilege('owlcity_tool', :schema, 'USAGE')"),
+            {"schema": schema},
+        )
+    assert migrated_connection.scalar(
+        text("SELECT has_schema_privilege('owlcity_tool', 'citydb', 'CREATE')")
+    )
+    for schema in ("citydb_pkg", "public"):
+        assert not migrated_connection.scalar(
+            text("SELECT has_schema_privilege('owlcity_tool', :schema, 'CREATE')"),
+            {"schema": schema},
+        )
+
+    core_tables = tuple(
+        migrated_connection.execute(
+            text(
+                "SELECT table_schema || '.' || table_name "
+                "FROM information_schema.tables "
+                "WHERE table_schema IN ('citydb','citydb_pkg','public') "
+                "AND table_type='BASE TABLE' "
+                "ORDER BY table_schema, table_name"
+            )
+        ).scalars()
+    )
+    assert core_tables
+    for table in core_tables:
+        for privilege in data_privileges:
+            for role in ("owlcity_worker", "owlcity_reader"):
+                assert migrated_connection.scalar(
+                    text("SELECT has_table_privilege(:role, :table, :privilege)"),
+                    {"role": role, "table": table, "privilege": privilege},
+                ) is (privilege == "SELECT")
+            assert migrated_connection.scalar(
+                text("SELECT has_table_privilege('owlcity_tool', :table, :privilege)"),
+                {"table": table, "privilege": privilege},
+            )
+
+    citydb_sequences = tuple(
+        migrated_connection.execute(
+            text(
+                "SELECT 'citydb.' || c.relname FROM pg_class c "
+                "JOIN pg_namespace n ON n.oid=c.relnamespace "
+                "WHERE n.nspname='citydb' AND c.relkind='S'"
+            )
+        ).scalars()
+    )
+    assert citydb_sequences
+    for sequence in citydb_sequences:
+        for privilege in ("USAGE", "SELECT", "UPDATE"):
+            for role in ("owlcity_worker", "owlcity_reader"):
+                assert not migrated_connection.scalar(
+                    text("SELECT has_sequence_privilege(:role, :sequence, :privilege)"),
+                    {
+                        "role": role,
+                        "sequence": sequence,
+                        "privilege": privilege,
+                    },
+                )
+            assert migrated_connection.scalar(
+                text("SELECT has_sequence_privilege('owlcity_tool', :sequence, :privilege)"),
+                {"sequence": sequence, "privilege": privilege},
+            )
+
+
+def test_role_logins_use_separate_connections_and_cannot_cross_authorities(
+    migration_url: str,
+) -> None:
+    base = sa.engine.make_url(migration_url)
+
+    def role_engine(role: str, password_env: str, default: str) -> sa.Engine:
+        return sa.create_engine(
+            base.set(
+                username=role,
+                password=os.environ.get(password_env, default),
+            )
+        )
+
+    reader = role_engine("owlcity_reader", "OWL_READER_DB_PASSWORD", "owlcity-reader-dev")
+    tool = role_engine("owlcity_tool", "OWL_TOOL_DB_PASSWORD", "owlcity-tool-dev")
+    worker = role_engine("owlcity_worker", "OWL_WORKER_DB_PASSWORD", "owlcity-worker-dev")
+    api = role_engine("owlcity_api", "OWL_API_DB_PASSWORD", "owlcity-api-dev")
+    try:
+        with api.connect() as connection:
+            assert connection.scalar(text("SELECT current_user")) == "owlcity_api"
+            connection.execute(text("SELECT 1 FROM app.dataset LIMIT 1"))
+        with reader.connect() as connection:
+            assert connection.scalar(text("SELECT current_user")) == "owlcity_reader"
+            connection.execute(text("SELECT 1 FROM app.dataset LIMIT 1"))
+            with pytest.raises(sa.exc.ProgrammingError), connection.begin_nested():
+                connection.execute(text("UPDATE app.dataset SET status=status"))
+        with tool.connect() as connection:
+            assert connection.scalar(text("SELECT current_user")) == "owlcity_tool"
+            with pytest.raises(sa.exc.ProgrammingError), connection.begin_nested():
+                connection.execute(text("SELECT 1 FROM app.dataset LIMIT 1"))
+        with worker.connect() as connection:
+            assert connection.scalar(text("SELECT current_user")) == "owlcity_worker"
+            with pytest.raises(sa.exc.ProgrammingError), connection.begin_nested():
+                connection.execute(text("UPDATE app.dataset SET display_name=display_name"))
+    finally:
+        reader.dispose()
+        tool.dispose()
+        worker.dispose()
+        api.dispose()
 
 
 def test_downgrade_and_reupgrade_are_dependency_safe(
@@ -802,10 +948,7 @@ def test_downgrade_and_reupgrade_are_dependency_safe(
     with migrated_engine.connect() as connection:
         assert (
             connection.scalar(
-                text(
-                    "SELECT count(*) FROM information_schema.tables "
-                    "WHERE table_schema='app'"
-                )
+                text("SELECT count(*) FROM information_schema.tables WHERE table_schema='app'")
             )
             == 16
         )

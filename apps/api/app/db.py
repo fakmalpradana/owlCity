@@ -15,6 +15,14 @@ def create_engine_from_settings(settings: Settings) -> Engine:
     )
 
 
+def create_reader_engine_from_settings(settings: Settings) -> Engine:
+    return create_engine(
+        settings.reader_database_url,
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": 1},
+    )
+
+
 def create_health_engine_from_settings(settings: Settings) -> Engine:
     return create_engine(
         settings.database_url,
@@ -31,4 +39,9 @@ def create_health_engine_from_settings(settings: Settings) -> Engine:
 
 def get_connection(request: Request) -> Iterator[Connection]:
     with request.app.state.db_engine.connect() as connection:
+        yield connection
+
+
+def get_reader_connection(request: Request) -> Iterator[Connection]:
+    with request.app.state.reader_db_engine.connect() as connection:
         yield connection

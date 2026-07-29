@@ -525,6 +525,10 @@ def test_api_enqueue_writes_uuid_to_bound_redis_list(
         "DATABASE_URL",
         "postgresql+psycopg://owlcity_api:secret@db:5432/citydb",
     )
+    monkeypatch.setenv(
+        "READER_DATABASE_URL",
+        "postgresql+psycopg://owlcity_reader:secret@db:5432/citydb",
+    )
     monkeypatch.setenv("REDIS_URL", "redis://redis:6379/0")
     monkeypatch.setenv("ALLOWED_ORIGINS", "http://localhost:3000")
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://host.docker.internal:11434")
@@ -556,6 +560,7 @@ class InspectingPublisher:
         self._order = order
         self._failure = failure
         self.persisted_status: str | None = None
+        self.persisted_events: list[dict[str, object]] = []
 
     def rpush(self, key: str, value: str) -> None:
         self._order.append("publish")
@@ -568,6 +573,20 @@ class InspectingPublisher:
                     {"job_id": UUID(value).hex},
                 ).scalar_one(),
             )
+            self.persisted_events = [
+                dict(row)
+                for row in connection.execute(
+                    text(
+                        """
+                        SELECT event_id, kind, status, progress, phase, message, error
+                        FROM app.job_event
+                        WHERE job_id = :job_id
+                        ORDER BY event_id
+                        """
+                    ),
+                    {"job_id": UUID(value).hex},
+                ).mappings()
+            ]
         if self._failure is not None:
             raise self._failure
 
@@ -590,6 +609,17 @@ def test_persist_and_enqueue_commits_complete_job_before_publish(
 
     assert order == ["commit", "publish"]
     assert publisher.persisted_status == "queued"
+    assert publisher.persisted_events == [
+        {
+            "event_id": 1,
+            "kind": "snapshot",
+            "status": "queued",
+            "progress": 0,
+            "phase": "queued",
+            "message": "Menunggu untuk diproses.",
+            "error": None,
+        }
+    ]
     with engine.connect() as connection:
         row = (
             connection.execute(
@@ -624,6 +654,44 @@ def test_persist_and_enqueue_commits_complete_job_before_publish(
     assert row["finished_at"] is None
 
 
+def test_persist_and_enqueue_rolls_back_job_when_snapshot_insert_fails(
+    engine: Engine,
+) -> None:
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            """
+            CREATE TRIGGER app.reject_snapshot
+            BEFORE INSERT ON job_event
+            WHEN NEW.kind = 'snapshot'
+            BEGIN
+                SELECT RAISE(ABORT, 'snapshot event rejected');
+            END
+            """
+        )
+    order: list[str] = []
+    publisher = InspectingPublisher(engine, order)
+    job_id = uuid4()
+
+    with pytest.raises(IntegrityError, match="snapshot event rejected"):
+        api_queue.persist_and_enqueue_job(
+            engine,
+            publisher,
+            job_id=job_id,
+            job_type="inspect",
+        )
+
+    assert order == []
+    with engine.connect() as connection:
+        assert connection.scalar(
+            text("SELECT count(*) FROM app.job WHERE job_id = :job_id"),
+            {"job_id": job_id.hex},
+        ) == 0
+        assert connection.scalar(
+            text("SELECT count(*) FROM app.job_event WHERE job_id = :job_id"),
+            {"job_id": job_id.hex},
+        ) == 0
+
+
 def test_enqueue_failure_leaves_committed_queued_job_recoverable(
     engine: Engine,
 ) -> None:
@@ -646,4 +714,27 @@ def test_enqueue_failure_leaves_committed_queued_job_recoverable(
 
     assert order == ["commit", "publish"]
     assert publisher.persisted_status == "queued"
+    assert [event["kind"] for event in publisher.persisted_events] == ["snapshot"]
     assert job_status(engine, job_id) == "queued"
+
+
+def test_initial_snapshot_is_the_first_resumable_event(
+    engine: Engine,
+) -> None:
+    job_id = uuid4()
+    api_queue.persist_and_enqueue_job(
+        engine,
+        FakeSyncRedis(),
+        job_id=job_id,
+        job_type="validate",
+    )
+    repository = JobRepository(engine)
+
+    initial = repository.events_after(job_id, 0)
+    claimed = repository.claim(job_id)
+    resumed = repository.events_after(job_id, initial[0].event_id)
+
+    assert claimed is not None
+    assert [event.kind for event in initial] == ["snapshot"]
+    assert [event.kind for event in resumed] == ["progress"]
+    assert resumed[0].event_id > initial[0].event_id

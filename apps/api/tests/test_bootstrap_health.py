@@ -6,7 +6,9 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import UUID
 
+import app.correlation as app_correlation
 import app.db as app_db
 import pytest
 from app.db import get_connection
@@ -16,15 +18,20 @@ from app.health_contracts import (
     HealthProbeRegistry,
     default_llm_probe,
 )
-from app.main import create_app
+from app.main import create_app as create_foundation_app
 from app.routes import health as health_routes
 from app.settings import Settings
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.pool import QueuePool
+
+
+def create_app(*args: object, **kwargs: object):
+    kwargs.setdefault("reader_engine_factory", kwargs["engine_factory"])
+    return create_foundation_app(*args, **kwargs)
 
 
 class FakeRedis:
@@ -59,6 +66,7 @@ def make_settings(tmp_path: Path, **overrides: object) -> Settings:
     values: dict[str, object] = {
         "storage_root": tmp_path,
         "database_url": "postgresql+psycopg://owlcity_api:api-secret@db:5432/citydb",
+        "reader_database_url": ("postgresql+psycopg://owlcity_reader:reader-secret@db:5432/citydb"),
         "migration_database_url": "postgresql+psycopg://postgres:migration-secret@db:5432/citydb",
         "redis_url": "redis://redis:6379/0",
         "allowed_origins": ("http://localhost:3000",),
@@ -91,6 +99,7 @@ def test_settings_require_explicit_runtime_values(monkeypatch: pytest.MonkeyPatc
     for name in (
         "STORAGE_ROOT",
         "DATABASE_URL",
+        "READER_DATABASE_URL",
         "REDIS_URL",
         "ALLOWED_ORIGINS",
         "OLLAMA_BASE_URL",
@@ -111,6 +120,15 @@ def test_settings_require_explicit_runtime_values(monkeypatch: pytest.MonkeyPatc
         {"database_url": "postgresql+psycopg://owlcity_api:secret@db:5432/citydb?host=other"},
         {"database_url": "postgresql+psycopg://owlcity_api:secret@db:5432/citydb?dbname=other"},
         {"database_url": "postgresql+psycopg://owlcity_api:secret@db:5432"},
+        {"reader_database_url": ("postgresql+psycopg://owlcity_api:secret@db:5432/citydb")},
+        {"reader_database_url": ("postgresql+psycopg://owlcity_reader:secret@other:5432/citydb")},
+        {"reader_database_url": ("postgresql+psycopg://owlcity_reader:secret@db:5432/other")},
+        {
+            "reader_database_url": (
+                "postgresql+psycopg://owlcity_reader:secret@db:5432/citydb"
+                "?options=-c%20default_transaction_read_only=off"
+            )
+        },
         {"migration_database_url": "postgresql+psycopg://owlcity_api:secret@db:5432/citydb"},
         {"migration_database_url": "postgresql+psycopg://postgres:secret@db:5432/other"},
         {
@@ -127,7 +145,8 @@ def test_settings_require_explicit_runtime_values(monkeypatch: pytest.MonkeyPatc
         {"ollama_base_url": "redis://ollama.example"},
         {"allowed_origins": ("*",)},
         {"allowed_origins": ("https://example.com",)},
-        {"worker_heartbeat_ttl_s": 0},
+        {"worker_heartbeat_ttl_s": 29},
+        {"worker_heartbeat_ttl_s": 31},
     ),
 )
 def test_settings_reject_unsafe_values(tmp_path: Path, overrides: dict[str, object]) -> None:
@@ -153,6 +172,8 @@ def test_app_state_excludes_settings_and_migration_url(tmp_path: Path) -> None:
 
     assert "settings" not in app.state._state
     assert settings.migration_database_url not in app.state._state.values()
+    assert settings.database_url not in app.state._state.values()
+    assert settings.reader_database_url not in app.state._state.values()
 
 
 def test_health_routes_are_get_only(client: TestClient) -> None:
@@ -349,10 +370,7 @@ def test_uncooperative_llm_probe_is_single_flight_across_requests(
 
         release.set()
         deadline = time.monotonic() + 0.2
-        while (
-            app.state.health_probe_coordinator.has_in_flight
-            and time.monotonic() < deadline
-        ):
+        while app.state.health_probe_coordinator.has_in_flight and time.monotonic() < deadline:
             time.sleep(0.005)
         assert app.state.health_probe_coordinator.has_in_flight is False
         assert client.get("/api/v1/health/llm").json()["status"] == "ok"
@@ -407,10 +425,7 @@ def test_slow_sync_probe_is_single_flight_and_restarts_after_completion(
 
         release.set()
         deadline = time.monotonic() + 0.2
-        while (
-            app.state.health_probe_coordinator.has_in_flight
-            and time.monotonic() < deadline
-        ):
+        while app.state.health_probe_coordinator.has_in_flight and time.monotonic() < deadline:
             time.sleep(0.005)
         assert app.state.health_probe_coordinator.has_in_flight is False
         assert client.get("/api/v1/health/database").json()["status"] == "ok"
@@ -536,15 +551,9 @@ def test_composite_normalizes_slow_core_probes_before_caller_deadline(
         )
 
     monkeypatch.setattr(health_routes, "PROBE_TIMEOUT_S", 0.02)
-    monkeypatch.setattr(
-        health_routes, "database_health", lambda request: slow_probe("database")
-    )
-    monkeypatch.setattr(
-        health_routes, "redis_health", lambda request: slow_probe("redis")
-    )
-    monkeypatch.setattr(
-        health_routes, "worker_health", lambda request: slow_probe("worker")
-    )
+    monkeypatch.setattr(health_routes, "database_health", lambda request: slow_probe("database"))
+    monkeypatch.setattr(health_routes, "redis_health", lambda request: slow_probe("redis"))
+    monkeypatch.setattr(health_routes, "worker_health", lambda request: slow_probe("worker"))
     app = create_app(
         make_settings(tmp_path),
         HealthProbeRegistry(default_llm_probe, timeout_s=0.02),
@@ -605,8 +614,7 @@ def test_composite_overall_deadline_returns_stable_generic_fallbacks(
     assert response.status_code == 200
     assert response.json()["status"] == "degraded"
     assert [
-        (component["service"], component["status"])
-        for component in response.json()["services"]
+        (component["service"], component["status"]) for component in response.json()["services"]
     ] == [
         ("database", "unavailable"),
         ("redis", "unavailable"),
@@ -662,15 +670,106 @@ def test_health_uses_injected_llm_probe_and_correlation_id(tmp_path: Path) -> No
         engine_factory=sqlite_engine,
         health_engine_factory=sqlite_engine,
     )
+    supplied = "71AB255B-8D87-4C7B-B915-234AC58998C5"
     with TestClient(app) as injected_client:
         response = injected_client.get(
             "/api/v1/health/llm",
-            headers={"Origin": "http://localhost:3000", "X-Correlation-ID": "test-request"},
+            headers={"Origin": "http://localhost:3000", "X-Correlation-ID": supplied},
         )
 
     assert response.json()["status"] == "ok"
-    assert response.headers["X-Correlation-ID"] == "test-request"
+    assert response.headers["X-Correlation-ID"] == str(UUID(supplied))
     assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
+    assert response.headers["access-control-expose-headers"] == "X-Correlation-ID"
+
+
+@pytest.mark.parametrize("incoming", (None, "test-request", ""))
+def test_missing_or_invalid_correlation_id_is_replaced_with_uuid(
+    tmp_path: Path,
+    incoming: str | None,
+) -> None:
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(default_llm_probe),
+        engine_factory=sqlite_engine,
+        health_engine_factory=sqlite_engine,
+    )
+    headers = {} if incoming is None else {"X-Correlation-ID": incoming}
+
+    with TestClient(app) as client:
+        response = client.get("/api/v1/health", headers=headers)
+
+    assert str(UUID(response.headers["X-Correlation-ID"])) == response.headers["X-Correlation-ID"]
+    assert response.headers["X-Correlation-ID"] != incoming
+
+
+def test_error_handler_consumes_the_request_correlation_id_seam(
+    tmp_path: Path,
+) -> None:
+    helper = getattr(app_correlation, "get_correlation_id", None)
+    assert callable(helper)
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(default_llm_probe),
+        engine_factory=sqlite_engine,
+        health_engine_factory=sqlite_engine,
+    )
+
+    @app.get("/_test/error")
+    def fail(request: Request) -> None:
+        raise ValueError(helper(request))
+
+    @app.exception_handler(ValueError)
+    async def value_error(request: Request, error: ValueError):
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse(
+            {"correlationId": helper(request), "detail": str(error)},
+            status_code=500,
+        )
+
+    supplied = "71ab255b-8d87-4c7b-b915-234ac58998c5"
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get("/_test/error", headers={"X-Correlation-ID": supplied})
+
+    assert response.status_code == 500
+    assert response.json() == {
+        "correlationId": supplied,
+        "detail": supplied,
+    }
+    assert response.headers["X-Correlation-ID"] == supplied
+
+
+@pytest.mark.parametrize("method", ("POST", "PATCH", "DELETE"))
+def test_cors_preflight_permits_configured_write_methods(
+    client: TestClient,
+    method: str,
+) -> None:
+    response = client.options(
+        "/api/v1/datasets/example",
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": method,
+            "Access-Control-Request-Headers": "content-type,x-correlation-id",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
+    assert method in response.headers["access-control-allow-methods"]
+
+
+def test_cors_preflight_rejects_unconfigured_origin(client: TestClient) -> None:
+    response = client.options(
+        "/api/v1/datasets/example",
+        headers={
+            "Origin": "https://example.com",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+
+    assert response.status_code == 400
+    assert "access-control-allow-origin" not in response.headers
 
 
 def test_health_does_not_allow_unconfigured_cors_origin(client: TestClient) -> None:
@@ -704,22 +803,22 @@ def test_llm_registry_normalizes_wrong_service_probe(tmp_path: Path) -> None:
 def test_each_app_owns_its_engine(tmp_path: Path) -> None:
     first_engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     second_engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-    first_health_engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}
-    )
-    second_health_engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}
-    )
+    first_health_engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    second_health_engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    first_reader_engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    second_reader_engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     first_app = create_app(
         make_settings(tmp_path / "first"),
         HealthProbeRegistry(default_llm_probe),
         engine_factory=lambda _: first_engine,
+        reader_engine_factory=lambda _: first_reader_engine,
         health_engine_factory=lambda _: first_health_engine,
     )
     second_app = create_app(
         make_settings(tmp_path / "second"),
         HealthProbeRegistry(default_llm_probe),
         engine_factory=lambda _: second_engine,
+        reader_engine_factory=lambda _: second_reader_engine,
         health_engine_factory=lambda _: second_health_engine,
     )
 
@@ -728,35 +827,32 @@ def test_each_app_owns_its_engine(tmp_path: Path) -> None:
         assert second.get("/api/v1/health/database").json()["status"] == "ok"
         assert first.app.state.db_engine is first_engine
         assert second.app.state.db_engine is second_engine
+        assert first.app.state.reader_db_engine is first_reader_engine
+        assert second.app.state.reader_db_engine is second_reader_engine
         assert first.app.state.health_db_engine is first_health_engine
         assert second.app.state.health_db_engine is second_health_engine
 
 
 def test_engines_are_disposed_on_shutdown(tmp_path: Path) -> None:
-    application_engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}
-    )
-    health_engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}
-    )
+    application_engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    health_engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    reader_engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     disposed: list[str] = []
-    event.listen(
-        application_engine, "engine_disposed", lambda _: disposed.append("app")
-    )
-    event.listen(
-        health_engine, "engine_disposed", lambda _: disposed.append("health")
-    )
+    event.listen(application_engine, "engine_disposed", lambda _: disposed.append("app"))
+    event.listen(health_engine, "engine_disposed", lambda _: disposed.append("health"))
+    event.listen(reader_engine, "engine_disposed", lambda _: disposed.append("reader"))
     app = create_app(
         make_settings(tmp_path),
         HealthProbeRegistry(default_llm_probe),
         engine_factory=lambda _: application_engine,
+        reader_engine_factory=lambda _: reader_engine,
         health_engine_factory=lambda _: health_engine,
     )
 
     with TestClient(app) as client:
         assert client.get("/api/v1/health/database").status_code == 200
 
-    assert disposed == ["health", "app"]
+    assert disposed == ["health", "reader", "app"]
 
 
 def test_connection_dependency_closes_after_handler_failure(tmp_path: Path) -> None:
@@ -781,6 +877,34 @@ def test_connection_dependency_closes_after_handler_failure(tmp_path: Path) -> N
     assert len(checked_in) == 1
 
 
+def test_reader_connection_dependency_uses_distinct_engine_and_closes(
+    tmp_path: Path,
+) -> None:
+    reader_dependency = getattr(app_db, "get_reader_connection", None)
+    assert callable(reader_dependency)
+    application_engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    reader_engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    checked_in: list[object] = []
+    event.listen(reader_engine, "checkin", lambda connection, _: checked_in.append(connection))
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(default_llm_probe),
+        engine_factory=lambda _: application_engine,
+        reader_engine_factory=lambda _: reader_engine,
+        health_engine_factory=sqlite_engine,
+    )
+
+    @app.get("/_test/reader")
+    def read(connection: Connection = Depends(reader_dependency)) -> int:
+        return connection.exec_driver_sql("SELECT 1").scalar_one()
+
+    with TestClient(app) as client:
+        response = client.get("/_test/reader")
+
+    assert response.json() == 1
+    assert checked_in
+
+
 def test_default_application_engine_does_not_cap_domain_statement_duration(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -799,6 +923,34 @@ def test_default_application_engine_does_not_cap_domain_statement_duration(
     assert calls == [
         (
             settings.database_url,
+            {
+                "pool_pre_ping": True,
+                "connect_args": {"connect_timeout": 1},
+            },
+        )
+    ]
+
+
+def test_default_reader_engine_uses_only_reader_database_url(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls: list[tuple[str, dict[str, object]]] = []
+    sentinel = object()
+
+    def capture_create_engine(url: str, **kwargs: object) -> object:
+        calls.append((url, kwargs))
+        return sentinel
+
+    monkeypatch.setattr(app_db, "create_engine", capture_create_engine)
+    settings = make_settings(tmp_path)
+    reader_factory = getattr(app_db, "create_reader_engine_from_settings", None)
+
+    assert callable(reader_factory)
+    assert reader_factory(settings) is sentinel
+    assert calls == [
+        (
+            settings.reader_database_url,
             {
                 "pool_pre_ping": True,
                 "connect_args": {"connect_timeout": 1},
@@ -861,9 +1013,14 @@ def test_database_health_uses_one_bounded_health_pool_and_disposes_both_engines(
         pool_timeout=0.02,
         connect_args={"check_same_thread": False},
     )
+    reader_engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+    )
     factory_calls: list[str] = []
     disposed: list[str] = []
     event.listen(application_engine, "engine_disposed", lambda _: disposed.append("app"))
+    event.listen(reader_engine, "engine_disposed", lambda _: disposed.append("reader"))
     event.listen(health_engine, "engine_disposed", lambda _: disposed.append("health"))
 
     def application_factory(_: Settings) -> Engine:
@@ -874,12 +1031,17 @@ def test_database_health_uses_one_bounded_health_pool_and_disposes_both_engines(
         factory_calls.append("health")
         return health_engine
 
+    def reader_factory(_: Settings) -> Engine:
+        factory_calls.append("reader")
+        return reader_engine
+
     held_health_connection = health_engine.connect()
     try:
         app = create_app(
             make_settings(tmp_path),
             HealthProbeRegistry(default_llm_probe),
             engine_factory=application_factory,
+            reader_engine_factory=reader_factory,
             health_engine_factory=health_factory,
         )
         app.state.redis_client = FakeRedis()
@@ -892,14 +1054,15 @@ def test_database_health_uses_one_bounded_health_pool_and_disposes_both_engines(
 
             assert first.json()["status"] == second.json()["status"] == "unavailable"
             assert elapsed < 0.2
-            assert factory_calls == ["app", "health"]
+            assert factory_calls == ["app", "reader", "health"]
             assert client.app.state.db_engine is application_engine
+            assert client.app.state.reader_db_engine is reader_engine
             assert client.app.state.health_db_engine is health_engine
             assert "settings" not in client.app.state._state
     finally:
         held_health_connection.close()
 
-    assert disposed == ["health", "app"]
+    assert disposed == ["health", "reader", "app"]
 
 
 def test_api_redis_client_has_subsecond_socket_deadlines(tmp_path: Path) -> None:

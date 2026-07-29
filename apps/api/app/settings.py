@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 
@@ -30,12 +30,13 @@ class Settings(BaseSettings):
 
     storage_root: Path
     database_url: str
+    reader_database_url: str
     migration_database_url: str | None = None
     redis_url: str
     allowed_origins: Annotated[tuple[str, ...], NoDecode]
     ollama_base_url: str
     ollama_model: str
-    worker_heartbeat_ttl_s: int = Field(gt=0)
+    worker_heartbeat_ttl_s: int
 
     @field_validator("storage_root", mode="before")
     @classmethod
@@ -49,6 +50,13 @@ class Settings(BaseSettings):
     def database_url_uses_app_role(cls, value: str) -> str:
         if postgres_url(value, "DATABASE_URL").username != "owlcity_api":
             raise ValueError("DATABASE_URL must use owlcity_api")
+        return value
+
+    @field_validator("reader_database_url")
+    @classmethod
+    def reader_url_uses_reader_role(cls, value: str) -> str:
+        if postgres_url(value, "READER_DATABASE_URL").username != "owlcity_reader":
+            raise ValueError("READER_DATABASE_URL must use owlcity_reader")
         return value
 
     @field_validator("migration_database_url")
@@ -108,18 +116,27 @@ class Settings(BaseSettings):
             raise ValueError("OLLAMA_MODEL must not be empty")
         return value
 
+    @field_validator("worker_heartbeat_ttl_s")
+    @classmethod
+    def heartbeat_ttl_is_fixed(cls, value: int) -> int:
+        if value != 30:
+            raise ValueError("WORKER_HEARTBEAT_TTL_S must be exactly 30")
+        return value
+
     @model_validator(mode="after")
-    def migration_url_is_distinct(self) -> "Settings":
-        if self.migration_database_url is None:
-            return self
+    def database_urls_share_authority(self) -> "Settings":
         database = postgres_url(self.database_url, "DATABASE_URL")
-        migration = postgres_url(self.migration_database_url, "MIGRATION_DATABASE_URL")
-        if (
-            self.migration_database_url == self.database_url
-            or (migration.host, migration.port, migration.database)
-            != (database.host, database.port, database.database)
-        ):
-            raise ValueError("MIGRATION_DATABASE_URL must differ from DATABASE_URL")
+        target = (database.host, database.port, database.database)
+        reader = postgres_url(self.reader_database_url, "READER_DATABASE_URL")
+        if (reader.host, reader.port, reader.database) != target:
+            raise ValueError("READER_DATABASE_URL must target the same database as DATABASE_URL")
+        if self.migration_database_url is not None:
+            migration = postgres_url(self.migration_database_url, "MIGRATION_DATABASE_URL")
+            if (
+                self.migration_database_url == self.database_url
+                or (migration.host, migration.port, migration.database) != target
+            ):
+                raise ValueError("MIGRATION_DATABASE_URL must differ from DATABASE_URL")
         return self
 
     def require_migration_database_url(self) -> str:

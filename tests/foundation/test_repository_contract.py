@@ -153,10 +153,40 @@ def test_application_services_are_numeric_non_root_and_worker_is_serial() -> Non
     assert services["worker"]["environment"]["WORKER_CONCURRENCY"] == "1"
 
 
-def test_superuser_migration_credential_is_not_in_api_runtime() -> None:
+def test_database_credentials_are_separated_by_runtime_authority() -> None:
+    services = compose()["services"]
     api_environment = compose()["services"]["api"]["environment"]
+    worker_environment = services["worker"]["environment"]
     assert "MIGRATION_DATABASE_URL" not in api_environment
     assert "owlcity_api" in api_environment["DATABASE_URL"]
+    assert "owlcity_reader" in api_environment["READER_DATABASE_URL"]
+    assert "CITYDB_TOOL_DATABASE_URL" not in api_environment
+    assert "owlcity_worker" in worker_environment["DATABASE_URL"]
+    assert "owlcity_tool" in worker_environment["CITYDB_TOOL_DATABASE_URL"]
+    assert "owlcity_tool" not in worker_environment["DATABASE_URL"]
+    assert "READER_DATABASE_URL" not in worker_environment
+
+
+def test_role_bootstrap_creates_dedicated_non_superuser_logins() -> None:
+    script = read("infrastructure/database/001-roles.sh")
+    for role, variable in (
+        ("owlcity_api", "OWL_API_DB_PASSWORD"),
+        ("owlcity_worker", "OWL_WORKER_DB_PASSWORD"),
+        ("owlcity_reader", "OWL_READER_DB_PASSWORD"),
+        ("owlcity_tool", "OWL_TOOL_DB_PASSWORD"),
+    ):
+        assert f"CREATE ROLE {role} LOGIN" in script
+        assert variable in script
+        assert f"ALTER ROLE {role} " in script
+    assert script.count(
+        "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION"
+    ) >= 4
+
+
+def test_heartbeat_ttl_is_a_literal_compose_contract() -> None:
+    services = compose()["services"]
+    assert services["api"]["environment"]["WORKER_HEARTBEAT_TTL_S"] == "30"
+    assert "WORKER_HEARTBEAT_TTL_S" not in read(".env.example")
 
 
 def test_api_uses_the_settings_factory_at_process_start() -> None:

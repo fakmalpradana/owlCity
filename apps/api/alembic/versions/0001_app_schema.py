@@ -54,9 +54,7 @@ def upgrade() -> None:
             server_default=UTC_NOW,
         ),
         sa.CheckConstraint("byte_count >= 0", name="ck_upload_byte_count"),
-        sa.CheckConstraint(
-            "status IN ('stored','quarantined')", name="ck_upload_status"
-        ),
+        sa.CheckConstraint("status IN ('stored','quarantined')", name="ck_upload_status"),
         sa.UniqueConstraint("storage_path", name="uq_upload_storage_path"),
         sa.UniqueConstraint("checksum_sha256", name="uq_upload_checksum"),
         schema="app",
@@ -64,12 +62,8 @@ def upgrade() -> None:
 
     op.create_table(
         "dataset",
-        sa.Column(
-            "dataset_id", postgresql.UUID(as_uuid=True), primary_key=True
-        ),
-        sa.Column(
-            "upload_id", postgresql.UUID(as_uuid=True), nullable=False
-        ),
+        sa.Column("dataset_id", postgresql.UUID(as_uuid=True), primary_key=True),
+        sa.Column("upload_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("display_name", sa.Text(), nullable=False),
         sa.Column("source_filename", sa.Text(), nullable=False),
         sa.Column("source_format", sa.Text(), nullable=False),
@@ -82,25 +76,17 @@ def upgrade() -> None:
             server_default="EPSG:4326",
         ),
         sa.Column("source_extent", postgresql.JSONB()),
-        sa.Column(
-            "bounding_box", Geometry(geometry_type="POLYGONZ", srid=4326)
-        ),
+        sa.Column("bounding_box", Geometry(geometry_type="POLYGONZ", srid=4326)),
         sa.Column("status", sa.Text(), nullable=False),
-        sa.Column(
-            "object_count", sa.Integer(), nullable=False, server_default="0"
-        ),
-        sa.Column(
-            "building_count", sa.Integer(), nullable=False, server_default="0"
-        ),
+        sa.Column("object_count", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("building_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column(
             "lod_summary",
             postgresql.JSONB(),
             nullable=False,
             server_default="{}",
         ),
-        sa.Column(
-            "revision", sa.Integer(), nullable=False, server_default="1"
-        ),
+        sa.Column("revision", sa.Integer(), nullable=False, server_default="1"),
         sa.Column("source_checksum", sa.CHAR(64), nullable=False),
         sa.Column(
             "created_at",
@@ -124,9 +110,7 @@ def upgrade() -> None:
             "source_format IN ('citygml','cityjson')",
             name="ck_dataset_source_format",
         ),
-        sa.CheckConstraint(
-            "storage_crs = 'EPSG:4326'", name="ck_dataset_storage_crs"
-        ),
+        sa.CheckConstraint("storage_crs = 'EPSG:4326'", name="ck_dataset_storage_crs"),
         sa.CheckConstraint(
             "status IN "
             "('uploaded','validating','validation_failed','ready_to_import',"
@@ -159,9 +143,7 @@ def upgrade() -> None:
         sa.Column("type", sa.Text(), nullable=False),
         sa.Column("dataset_id", postgresql.UUID(as_uuid=True)),
         sa.Column("status", sa.Text(), nullable=False),
-        sa.Column(
-            "progress", sa.SmallInteger(), nullable=False, server_default="0"
-        ),
+        sa.Column("progress", sa.SmallInteger(), nullable=False, server_default="0"),
         sa.Column("phase", sa.Text(), nullable=False),
         sa.Column("message", sa.Text(), nullable=False),
         sa.Column(
@@ -207,13 +189,10 @@ def upgrade() -> None:
             name="ck_job_type",
         ),
         sa.CheckConstraint(
-            "status IN "
-            "('queued','running','failed','cancelled','interrupted','completed')",
+            "status IN ('queued','running','failed','cancelled','interrupted','completed')",
             name="ck_job_status",
         ),
-        sa.CheckConstraint(
-            "progress BETWEEN 0 AND 100", name="ck_job_progress"
-        ),
+        sa.CheckConstraint("progress BETWEEN 0 AND 100", name="ck_job_progress"),
         schema="app",
     )
     op.create_index(
@@ -227,9 +206,7 @@ def upgrade() -> None:
 
     op.create_table(
         "job_event",
-        sa.Column(
-            "event_id", sa.BigInteger(), sa.Identity(), primary_key=True
-        ),
+        sa.Column("event_id", sa.BigInteger(), sa.Identity(), primary_key=True),
         sa.Column("job_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("kind", sa.Text(), nullable=False),
         sa.Column("status", sa.Text(), nullable=False),
@@ -253,9 +230,7 @@ def upgrade() -> None:
             "kind IN ('snapshot','progress','terminal')",
             name="ck_job_event_kind",
         ),
-        sa.CheckConstraint(
-            "progress BETWEEN 0 AND 100", name="ck_job_event_progress"
-        ),
+        sa.CheckConstraint("progress BETWEEN 0 AND 100", name="ck_job_event_progress"),
         schema="app",
     )
     op.create_index(
@@ -267,9 +242,7 @@ def upgrade() -> None:
 
     op.create_table(
         "dataset_cityobject",
-        sa.Column(
-            "dataset_id", postgresql.UUID(as_uuid=True), nullable=False
-        ),
+        sa.Column("dataset_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("cityobject_id", sa.BigInteger(), nullable=False),
         sa.Column("dataset_revision", sa.Integer(), nullable=False),
         sa.Column("gml_id", sa.Text()),
@@ -283,9 +256,7 @@ def upgrade() -> None:
             server_default=sa.false(),
         ),
         sa.Column("source_extent", postgresql.JSONB()),
-        sa.Column(
-            "bounding_box", Geometry(geometry_type="POLYGONZ", srid=4326)
-        ),
+        sa.Column("bounding_box", Geometry(geometry_type="POLYGONZ", srid=4326)),
         sa.PrimaryKeyConstraint(
             "dataset_id",
             "cityobject_id",
@@ -302,9 +273,7 @@ def upgrade() -> None:
             "gml_id",
             name="uq_mapping_dataset_gml_id",
         ),
-        sa.CheckConstraint(
-            "dataset_revision > 0", name="ck_mapping_revision"
-        ),
+        sa.CheckConstraint("dataset_revision > 0", name="ck_mapping_revision"),
         schema="app",
     )
     op.create_index(
@@ -317,18 +286,14 @@ def upgrade() -> None:
 
     op.create_table(
         "dataset_statistics",
-        sa.Column(
-            "dataset_id", postgresql.UUID(as_uuid=True), nullable=False
-        ),
+        sa.Column("dataset_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("dataset_revision", sa.Integer(), nullable=False),
         sa.Column("object_count", sa.Integer(), nullable=False),
         sa.Column("building_count", sa.Integer(), nullable=False),
         sa.Column("lod_counts", postgresql.JSONB(), nullable=False),
         sa.Column("class_counts", postgresql.JSONB(), nullable=False),
         sa.Column("source_extent", postgresql.JSONB()),
-        sa.Column(
-            "bounding_box", Geometry(geometry_type="POLYGONZ", srid=4326)
-        ),
+        sa.Column("bounding_box", Geometry(geometry_type="POLYGONZ", srid=4326)),
         sa.Column("findings", postgresql.JSONB(), nullable=False),
         sa.PrimaryKeyConstraint(
             "dataset_id",
@@ -342,8 +307,7 @@ def upgrade() -> None:
             name="fk_statistics_dataset",
         ),
         sa.CheckConstraint(
-            "dataset_revision > 0 AND object_count >= 0 "
-            "AND building_count >= 0",
+            "dataset_revision > 0 AND object_count >= 0 AND building_count >= 0",
             name="ck_statistics_counts_revision",
         ),
         schema="app",
@@ -358,30 +322,22 @@ def upgrade() -> None:
 
     op.create_table(
         "logical_building",
-        sa.Column(
-            "dataset_id", postgresql.UUID(as_uuid=True), nullable=False
-        ),
+        sa.Column("dataset_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("logical_id", sa.Text(), nullable=False),
         sa.Column("logical_name", sa.Text(), nullable=False),
         sa.Column("method", sa.Text(), nullable=False),
         sa.Column("reason", sa.Text(), nullable=False),
         sa.Column("source_extent", postgresql.JSONB()),
-        sa.Column(
-            "bounding_box", Geometry(geometry_type="POLYGONZ", srid=4326)
-        ),
+        sa.Column("bounding_box", Geometry(geometry_type="POLYGONZ", srid=4326)),
         sa.Column("provenance", postgresql.JSONB(), nullable=False),
-        sa.PrimaryKeyConstraint(
-            "dataset_id", "logical_id", name="pk_logical_building"
-        ),
+        sa.PrimaryKeyConstraint("dataset_id", "logical_id", name="pk_logical_building"),
         sa.ForeignKeyConstraint(
             ["dataset_id"],
             ["app.dataset.dataset_id"],
             ondelete="CASCADE",
             name="fk_logical_building_dataset",
         ),
-        sa.CheckConstraint(
-            "logical_id LIKE 'logical:%'", name="ck_logical_building_id"
-        ),
+        sa.CheckConstraint("logical_id LIKE 'logical:%'", name="ck_logical_building_id"),
         schema="app",
     )
     op.create_index(
@@ -394,9 +350,7 @@ def upgrade() -> None:
 
     op.create_table(
         "logical_building_member",
-        sa.Column(
-            "dataset_id", postgresql.UUID(as_uuid=True), nullable=False
-        ),
+        sa.Column("dataset_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("logical_id", sa.Text(), nullable=False),
         sa.Column("cityobject_id", sa.BigInteger(), nullable=False),
         sa.Column("member_order", sa.Integer(), nullable=False),
@@ -430,9 +384,7 @@ def upgrade() -> None:
             "member_order",
             name="uq_logical_member_order",
         ),
-        sa.CheckConstraint(
-            "member_order >= 0", name="ck_logical_member_order"
-        ),
+        sa.CheckConstraint("member_order >= 0", name="ck_logical_member_order"),
         schema="app",
     )
 
@@ -443,9 +395,7 @@ def upgrade() -> None:
             postgresql.UUID(as_uuid=True),
             primary_key=True,
         ),
-        sa.Column(
-            "dataset_id", postgresql.UUID(as_uuid=True), nullable=False
-        ),
+        sa.Column("dataset_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("target_kind", sa.Text(), nullable=False),
         sa.Column("target_id", sa.Text(), nullable=False),
         sa.Column("field_name", sa.Text(), nullable=False),
@@ -486,9 +436,7 @@ def upgrade() -> None:
 
     op.create_table(
         "visual_cache",
-        sa.Column(
-            "dataset_id", postgresql.UUID(as_uuid=True), nullable=False
-        ),
+        sa.Column("dataset_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("source_revision", sa.Integer(), nullable=False),
         sa.Column("tile_revision", sa.Integer(), nullable=False),
         sa.Column("status", sa.Text(), nullable=False),
@@ -509,8 +457,7 @@ def upgrade() -> None:
             name="fk_visual_cache_dataset",
         ),
         sa.CheckConstraint(
-            "source_revision > 0 AND tile_revision > 0 "
-            "AND metadata_schema_version > 0",
+            "source_revision > 0 AND tile_revision > 0 AND metadata_schema_version > 0",
             name="ck_visual_cache_revisions",
         ),
         sa.CheckConstraint(
@@ -537,14 +484,10 @@ def upgrade() -> None:
         ),
         sa.Column("dataset_id", postgresql.UUID(as_uuid=True)),
         sa.Column("title", sa.Text(), nullable=False),
-        sa.Column(
-            "locale", sa.Text(), nullable=False, server_default="id"
-        ),
+        sa.Column("locale", sa.Text(), nullable=False, server_default="id"),
         sa.Column("provider", sa.Text(), nullable=False),
         sa.Column("model", sa.Text(), nullable=False),
-        sa.Column(
-            "active_turn_message_id", postgresql.UUID(as_uuid=True)
-        ),
+        sa.Column("active_turn_message_id", postgresql.UUID(as_uuid=True)),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -563,17 +506,13 @@ def upgrade() -> None:
             ondelete="SET NULL",
             name="fk_conversation_dataset",
         ),
-        sa.CheckConstraint(
-            "locale IN ('id','en')", name="ck_conversation_locale"
-        ),
+        sa.CheckConstraint("locale IN ('id','en')", name="ck_conversation_locale"),
         schema="app",
     )
 
     op.create_table(
         "message",
-        sa.Column(
-            "message_id", postgresql.UUID(as_uuid=True), primary_key=True
-        ),
+        sa.Column("message_id", postgresql.UUID(as_uuid=True), primary_key=True),
         sa.Column(
             "conversation_id",
             postgresql.UUID(as_uuid=True),
@@ -601,12 +540,8 @@ def upgrade() -> None:
             ondelete="CASCADE",
             name="fk_message_conversation",
         ),
-        sa.CheckConstraint(
-            "role IN ('user','assistant','tool')", name="ck_message_role"
-        ),
-        sa.CheckConstraint(
-            "locale IN ('id','en')", name="ck_message_locale"
-        ),
+        sa.CheckConstraint("role IN ('user','assistant','tool')", name="ck_message_role"),
+        sa.CheckConstraint("locale IN ('id','en')", name="ck_message_locale"),
         schema="app",
     )
     op.create_foreign_key(
@@ -622,9 +557,7 @@ def upgrade() -> None:
 
     op.create_table(
         "tool_run",
-        sa.Column(
-            "tool_run_id", postgresql.UUID(as_uuid=True), primary_key=True
-        ),
+        sa.Column("tool_run_id", postgresql.UUID(as_uuid=True), primary_key=True),
         sa.Column(
             "conversation_id",
             postgresql.UUID(as_uuid=True),
@@ -636,9 +569,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("tool_name", sa.Text(), nullable=False),
-        sa.Column(
-            "validated_arguments", postgresql.JSONB(), nullable=False
-        ),
+        sa.Column("validated_arguments", postgresql.JSONB(), nullable=False),
         sa.Column("result_summary", postgresql.JSONB(), nullable=False),
         sa.Column("duration_ms", sa.Integer(), nullable=False),
         sa.Column("result_count", sa.Integer(), nullable=False),
@@ -662,9 +593,7 @@ def upgrade() -> None:
             ondelete="CASCADE",
             name="fk_tool_run_user_message",
         ),
-        sa.CheckConstraint(
-            f"tool_name IN ({TOOLS})", name="ck_tool_run_tool"
-        ),
+        sa.CheckConstraint(f"tool_name IN ({TOOLS})", name="ck_tool_run_tool"),
         sa.CheckConstraint(
             "duration_ms >= 0 AND result_count >= 0",
             name="ck_tool_run_counts",
@@ -674,15 +603,9 @@ def upgrade() -> None:
 
     op.create_table(
         "export",
-        sa.Column(
-            "export_id", postgresql.UUID(as_uuid=True), primary_key=True
-        ),
-        sa.Column(
-            "job_id", postgresql.UUID(as_uuid=True), nullable=False
-        ),
-        sa.Column(
-            "dataset_id", postgresql.UUID(as_uuid=True), nullable=False
-        ),
+        sa.Column("export_id", postgresql.UUID(as_uuid=True), primary_key=True),
+        sa.Column("job_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("dataset_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("format", sa.Text(), nullable=False),
         sa.Column("scope", sa.Text(), nullable=False),
         sa.Column("object_ids", postgresql.JSONB(), nullable=False),
@@ -704,9 +627,7 @@ def upgrade() -> None:
             server_default=UTC_NOW,
         ),
         sa.Column("completed_at", sa.DateTime(timezone=True)),
-        sa.ForeignKeyConstraint(
-            ["job_id"], ["app.job.job_id"], name="fk_export_job"
-        ),
+        sa.ForeignKeyConstraint(["job_id"], ["app.job.job_id"], name="fk_export_job"),
         sa.ForeignKeyConstraint(
             ["dataset_id"],
             ["app.dataset.dataset_id"],
@@ -735,15 +656,11 @@ def upgrade() -> None:
             postgresql.UUID(as_uuid=True),
             primary_key=True,
         ),
-        sa.Column(
-            "dataset_id", postgresql.UUID(as_uuid=True), nullable=False
-        ),
+        sa.Column("dataset_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("name", sa.Text(), nullable=False),
         sa.Column("tool_name", sa.Text(), nullable=False),
         sa.Column("arguments", postgresql.JSONB(), nullable=False),
-        sa.Column(
-            "locale", sa.Text(), nullable=False, server_default="id"
-        ),
+        sa.Column("locale", sa.Text(), nullable=False, server_default="id"),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -762,32 +679,22 @@ def upgrade() -> None:
             ondelete="CASCADE",
             name="fk_saved_query_dataset",
         ),
-        sa.CheckConstraint(
-            f"tool_name IN ({TOOLS})", name="ck_saved_query_tool"
-        ),
-        sa.CheckConstraint(
-            "locale IN ('id','en')", name="ck_saved_query_locale"
-        ),
-        sa.UniqueConstraint(
-            "dataset_id", "name", name="uq_saved_query_dataset_name"
-        ),
+        sa.CheckConstraint(f"tool_name IN ({TOOLS})", name="ck_saved_query_tool"),
+        sa.CheckConstraint("locale IN ('id','en')", name="ck_saved_query_locale"),
+        sa.UniqueConstraint("dataset_id", "name", name="uq_saved_query_dataset_name"),
         schema="app",
     )
 
     op.create_table(
         "building_profile",
-        sa.Column(
-            "dataset_id", postgresql.UUID(as_uuid=True), nullable=False
-        ),
+        sa.Column("dataset_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("object_id", sa.Text(), nullable=False),
         sa.Column("dataset_revision", sa.Integer(), nullable=False),
         sa.Column("profile", postgresql.JSONB(), nullable=False),
         sa.Column("provenance", postgresql.JSONB(), nullable=False),
         sa.Column("generator_version", sa.Text(), nullable=False),
         sa.Column("source_extent", postgresql.JSONB()),
-        sa.Column(
-            "bounding_box", Geometry(geometry_type="POLYGONZ", srid=4326)
-        ),
+        sa.Column("bounding_box", Geometry(geometry_type="POLYGONZ", srid=4326)),
         sa.Column(
             "updated_at",
             sa.DateTime(timezone=True),
@@ -822,16 +729,12 @@ def upgrade() -> None:
 
     op.execute("REVOKE ALL ON ALL TABLES IN SCHEMA app FROM PUBLIC")
     op.execute("REVOKE ALL ON ALL SEQUENCES IN SCHEMA app FROM PUBLIC")
+    op.execute("GRANT USAGE ON SCHEMA app TO owlcity_api, owlcity_worker, owlcity_reader")
+    op.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA app TO owlcity_api")
+    op.execute("GRANT SELECT ON app.upload, app.dataset TO owlcity_worker")
     op.execute(
-        "GRANT USAGE ON SCHEMA app TO "
-        "owlcity_api, owlcity_worker, owlcity_reader"
-    )
-    op.execute(
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA app "
-        "TO owlcity_api"
-    )
-    op.execute(
-        "GRANT SELECT ON app.upload, app.dataset TO owlcity_worker"
+        "GRANT UPDATE (status, object_count, building_count, revision) "
+        "ON app.dataset TO owlcity_worker"
     )
     op.execute(
         "GRANT SELECT, INSERT, UPDATE, DELETE ON "
@@ -841,16 +744,59 @@ def upgrade() -> None:
         "app.visual_cache, app.export, app.building_profile "
         "TO owlcity_worker"
     )
+    op.execute("GRANT USAGE ON SEQUENCE app.job_event_event_id_seq TO owlcity_api, owlcity_worker")
+    op.execute("GRANT SELECT ON ALL TABLES IN SCHEMA app TO owlcity_reader")
     op.execute(
-        "GRANT USAGE ON SEQUENCE app.job_event_event_id_seq "
-        "TO owlcity_api, owlcity_worker"
+        """
+        DO $owlcity$
+        BEGIN
+          EXECUTE format(
+            'GRANT CONNECT, TEMP ON DATABASE %I TO owlcity_reader, owlcity_tool',
+            current_database()
+          );
+        END
+        $owlcity$
+        """
     )
-    op.execute(
-        "GRANT SELECT ON ALL TABLES IN SCHEMA app TO owlcity_reader"
-    )
+    op.execute("GRANT USAGE ON SCHEMA citydb, citydb_pkg, public TO owlcity_worker, owlcity_reader")
+    op.execute("GRANT SELECT ON ALL TABLES IN SCHEMA citydb TO owlcity_worker, owlcity_reader")
+    op.execute("GRANT SELECT ON ALL TABLES IN SCHEMA citydb_pkg TO owlcity_worker, owlcity_reader")
+    op.execute("GRANT SELECT ON ALL TABLES IN SCHEMA public TO owlcity_worker, owlcity_reader")
+    op.execute("GRANT USAGE, CREATE ON SCHEMA citydb TO owlcity_tool")
+    op.execute("GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA citydb TO owlcity_tool")
+    op.execute("GRANT USAGE ON SCHEMA citydb_pkg, public TO owlcity_tool")
+    op.execute("GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA citydb_pkg TO owlcity_tool")
+    op.execute("GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO owlcity_tool")
+    op.execute("GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA citydb TO owlcity_tool")
 
 
 def downgrade() -> None:
+    op.execute("REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA citydb FROM owlcity_tool")
+    op.execute("REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM owlcity_tool")
+    op.execute("REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA citydb_pkg FROM owlcity_tool")
+    op.execute("REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA citydb FROM owlcity_tool")
+    op.execute("REVOKE USAGE ON SCHEMA citydb_pkg, public FROM owlcity_tool")
+    op.execute("REVOKE USAGE, CREATE ON SCHEMA citydb FROM owlcity_tool")
+    op.execute("REVOKE SELECT ON ALL TABLES IN SCHEMA public FROM owlcity_worker, owlcity_reader")
+    op.execute(
+        "REVOKE SELECT ON ALL TABLES IN SCHEMA citydb_pkg FROM owlcity_worker, owlcity_reader"
+    )
+    op.execute("REVOKE SELECT ON ALL TABLES IN SCHEMA citydb FROM owlcity_worker, owlcity_reader")
+    op.execute(
+        "REVOKE USAGE ON SCHEMA citydb, citydb_pkg, public FROM owlcity_worker, owlcity_reader"
+    )
+    op.execute(
+        """
+        DO $owlcity$
+        BEGIN
+          EXECUTE format(
+            'REVOKE CONNECT, TEMP ON DATABASE %I FROM owlcity_reader, owlcity_tool',
+            current_database()
+          );
+        END
+        $owlcity$
+        """
+    )
     op.drop_constraint(
         "fk_conversation_active_turn",
         "conversation",

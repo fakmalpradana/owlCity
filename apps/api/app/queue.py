@@ -5,6 +5,7 @@ from uuid import UUID
 from redis import Redis
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -22,9 +23,7 @@ from app.settings import Settings
 
 JOB_QUEUE_KEY = "owlcity:jobs"
 _metadata = MetaData(schema="app")
-_json = JSON(none_as_null=True).with_variant(
-    JSONB(none_as_null=True), "postgresql"
-)
+_json = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
 _job = Table(
     "job",
     _metadata,
@@ -43,6 +42,19 @@ _job = Table(
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("started_at", DateTime(timezone=True)),
     Column("finished_at", DateTime(timezone=True)),
+)
+_job_event = Table(
+    "job_event",
+    _metadata,
+    Column("event_id", BigInteger, primary_key=True, autoincrement=True),
+    Column("job_id", Uuid(as_uuid=True), nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("progress", SmallInteger, nullable=False),
+    Column("phase", Text, nullable=False),
+    Column("message", Text, nullable=False),
+    Column("error", _json),
+    Column("created_at", DateTime(timezone=True), nullable=False),
 )
 
 
@@ -64,6 +76,8 @@ def persist_and_enqueue_job(
     input_metadata: dict[str, object] | None = None,
     retry_of_job_id: UUID | None = None,
 ) -> None:
+    created_at = datetime.now(UTC)
+    message = "Menunggu untuk diproses."
     with engine.begin() as connection:
         connection.execute(
             insert(_job),
@@ -74,15 +88,28 @@ def persist_and_enqueue_job(
                 "status": "queued",
                 "progress": 0,
                 "phase": "queued",
-                "message": "Menunggu untuk diproses.",
+                "message": message,
                 "input_metadata": input_metadata or {},
                 "output_metadata": {},
                 "error": None,
                 "cancellation_requested": False,
                 "retry_of_job_id": retry_of_job_id,
-                "created_at": datetime.now(UTC),
+                "created_at": created_at,
                 "started_at": None,
                 "finished_at": None,
+            },
+        )
+        connection.execute(
+            insert(_job_event),
+            {
+                "job_id": job_id,
+                "kind": "snapshot",
+                "status": "queued",
+                "progress": 0,
+                "phase": "queued",
+                "message": message,
+                "error": None,
+                "created_at": created_at,
             },
         )
     publisher.rpush(JOB_QUEUE_KEY, str(job_id))
