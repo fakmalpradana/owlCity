@@ -129,6 +129,18 @@ def test_superuser_migration_credential_is_not_in_api_runtime() -> None:
     assert "owlcity_api" in api_environment["DATABASE_URL"]
 
 
+def test_api_uses_the_settings_factory_at_process_start() -> None:
+    assert compose()["services"]["api"]["command"] == [
+        "uvicorn",
+        "app.main:create_app",
+        "--factory",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+    ]
+
+
 @pytest.mark.parametrize("name", ("api", "worker"))
 def test_python_images_have_complete_repo_and_reproducible_dependencies(name: str) -> None:
     content = dockerfile(name)

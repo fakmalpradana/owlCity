@@ -65,8 +65,22 @@ def test_settings_require_explicit_runtime_values(monkeypatch: pytest.MonkeyPatc
     (
         {"database_url": "postgresql+psycopg://postgres:secret@db:5432/citydb"},
         {"database_url": "mysql://owlcity_api:secret@db:3306/citydb"},
+        {"database_url": "postgresql+psycopg://owlcity_api:secret@db:5432/citydb?user=postgres"},
+        {"database_url": "postgresql+psycopg://owlcity_api:secret@db:5432/citydb?host=other"},
+        {"database_url": "postgresql+psycopg://owlcity_api:secret@db:5432/citydb?dbname=other"},
+        {"database_url": "postgresql+psycopg://owlcity_api:secret@db:5432"},
         {"migration_database_url": "postgresql+psycopg://owlcity_api:secret@db:5432/citydb"},
         {"migration_database_url": "postgresql+psycopg://postgres:secret@db:5432/other"},
+        {
+            "migration_database_url": (
+                "postgresql+psycopg://postgres:secret@db:5432/citydb?user=postgres"
+            )
+        },
+        {
+            "migration_database_url": (
+                "postgresql+psycopg://postgres:secret@db:5432/citydb?host=other"
+            )
+        },
         {"redis_url": "https://redis.example"},
         {"ollama_base_url": "redis://ollama.example"},
         {"allowed_origins": ("*",)},
@@ -84,6 +98,18 @@ def test_migration_url_must_be_explicit_and_distinct(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="MIGRATION_DATABASE_URL"):
         settings.require_migration_database_url()
+
+
+def test_app_state_excludes_settings_and_migration_url(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    app = create_app(
+        settings,
+        HealthProbeRegistry(default_llm_probe),
+        engine_factory=sqlite_engine,
+    )
+
+    assert "settings" not in app.state._state
+    assert settings.migration_database_url not in app.state._state.values()
 
 
 def test_health_routes_are_get_only(client: TestClient) -> None:

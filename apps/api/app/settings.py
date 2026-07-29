@@ -4,6 +4,25 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from sqlalchemy.engine import URL, make_url
+
+
+def postgres_url(value: str, name: str) -> URL:
+    try:
+        parsed = make_url(value)
+        port = parsed.port
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a PostgreSQL URL") from None
+    if (
+        parsed.drivername not in {"postgresql", "postgresql+psycopg"}
+        or not parsed.host
+        or port is None
+        or not parsed.database
+        or parsed.database == "postgres"
+        or parsed.query
+    ):
+        raise ValueError(f"{name} must be a PostgreSQL URL without query parameters")
+    return parsed
 
 
 class Settings(BaseSettings):
@@ -28,10 +47,7 @@ class Settings(BaseSettings):
     @field_validator("database_url")
     @classmethod
     def database_url_uses_app_role(cls, value: str) -> str:
-        parsed = urlsplit(value)
-        if parsed.scheme not in {"postgresql", "postgresql+psycopg"} or not parsed.hostname:
-            raise ValueError("DATABASE_URL must be a PostgreSQL URL")
-        if parsed.username != "owlcity_api":
+        if postgres_url(value, "DATABASE_URL").username != "owlcity_api":
             raise ValueError("DATABASE_URL must use owlcity_api")
         return value
 
@@ -40,10 +56,7 @@ class Settings(BaseSettings):
     def migration_url_uses_migration_authority(cls, value: str | None) -> str | None:
         if value is None:
             return value
-        parsed = urlsplit(value)
-        if parsed.scheme not in {"postgresql", "postgresql+psycopg"} or not parsed.hostname:
-            raise ValueError("MIGRATION_DATABASE_URL must be a PostgreSQL URL")
-        if parsed.username != "postgres":
+        if postgres_url(value, "MIGRATION_DATABASE_URL").username != "postgres":
             raise ValueError("MIGRATION_DATABASE_URL must use postgres")
         return value
 
@@ -99,12 +112,12 @@ class Settings(BaseSettings):
     def migration_url_is_distinct(self) -> "Settings":
         if self.migration_database_url is None:
             return self
-        database = urlsplit(self.database_url)
-        migration = urlsplit(self.migration_database_url)
+        database = postgres_url(self.database_url, "DATABASE_URL")
+        migration = postgres_url(self.migration_database_url, "MIGRATION_DATABASE_URL")
         if (
             self.migration_database_url == self.database_url
-            or (migration.hostname, migration.port, migration.path)
-            != (database.hostname, database.port, database.path)
+            or (migration.host, migration.port, migration.database)
+            != (database.host, database.port, database.database)
         ):
             raise ValueError("MIGRATION_DATABASE_URL must differ from DATABASE_URL")
         return self

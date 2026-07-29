@@ -16,25 +16,27 @@ EngineFactory = Callable[[Settings], Engine]
 
 
 def create_app(
-    settings: Settings,
-    probes: HealthProbeRegistry,
+    settings: Settings | None = None,
+    probes: HealthProbeRegistry | None = None,
     *,
     engine_factory: EngineFactory = create_engine_from_settings,
 ) -> FastAPI:
+    runtime_settings = settings or Settings()
+    health_probes = probes or default_health_probes
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        app.state.db_engine = engine_factory(app.state.settings)
+        app.state.db_engine = engine_factory(runtime_settings)
         try:
             yield
         finally:
             app.state.db_engine.dispose()
 
     app = FastAPI(lifespan=lifespan)
-    app.state.settings = settings
-    app.state.health_probes = probes
+    app.state.health_probes = health_probes
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=list(settings.allowed_origins),
+        allow_origins=list(runtime_settings.allowed_origins),
         allow_methods=["GET"],
         allow_headers=["*"],
     )
@@ -51,6 +53,3 @@ def create_app(
 
     app.include_router(health_router)
     return app
-
-
-app = create_app(Settings(), default_health_probes)
