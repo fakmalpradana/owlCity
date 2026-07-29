@@ -1,0 +1,1 @@
+"""OwlCity API foundation."""
