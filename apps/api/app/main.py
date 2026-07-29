@@ -9,7 +9,11 @@ from sqlalchemy.engine import Engine
 from starlette.middleware.base import RequestResponseEndpoint
 
 from app.db import create_engine_from_settings
-from app.health_contracts import HealthProbeRegistry, default_health_probes
+from app.health_contracts import (
+    HealthProbeCoordinator,
+    HealthProbeRegistry,
+    default_health_probes,
+)
 from app.routes.health import router as health_router
 from app.settings import Settings
 
@@ -32,16 +36,20 @@ def create_app(
             yield
         finally:
             try:
-                app.state.redis_client.close()
+                await app.state.health_probe_coordinator.close()
             finally:
-                app.state.db_engine.dispose()
+                try:
+                    app.state.redis_client.close()
+                finally:
+                    app.state.db_engine.dispose()
 
     app = FastAPI(lifespan=lifespan)
     app.state.health_probes = health_probes
+    app.state.health_probe_coordinator = HealthProbeCoordinator()
     app.state.redis_client = Redis.from_url(
         runtime_settings.redis_url,
-        socket_connect_timeout=3,
-        socket_timeout=3,
+        socket_connect_timeout=0.5,
+        socket_timeout=0.5,
     )
     app.add_middleware(
         CORSMiddleware,

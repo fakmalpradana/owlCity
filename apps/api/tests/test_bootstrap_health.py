@@ -3,13 +3,19 @@ import json
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
 import app.db as app_db
 import pytest
 from app.db import get_connection
-from app.health_contracts import HealthComponent, HealthProbeRegistry, default_llm_probe
+from app.health_contracts import (
+    HealthComponent,
+    HealthProbeCoordinator,
+    HealthProbeRegistry,
+    default_llm_probe,
+)
 from app.main import create_app
 from app.routes import health as health_routes
 from app.settings import Settings
@@ -287,6 +293,168 @@ def test_llm_deadline_survives_probe_that_consumes_first_cancellation() -> None:
         return completed_within_deadline
 
     assert asyncio.run(exercise()) is True
+
+
+def test_uncooperative_llm_probe_is_single_flight_across_requests(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    invocations = 0
+    release = threading.Event()
+
+    async def uncooperative_probe() -> HealthComponent:
+        nonlocal invocations
+        invocations += 1
+        while not release.is_set():
+            try:
+                await asyncio.sleep(0.005)
+            except asyncio.CancelledError:
+                continue
+        return HealthComponent(
+            service="llm",
+            status="ok",
+            detail="LLM tersedia",
+            checked_at=datetime.now(UTC),
+        )
+
+    monkeypatch.setattr(health_routes, "PROBE_TIMEOUT_S", 0.02)
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(uncooperative_probe, timeout_s=0.02),
+        engine_factory=sqlite_engine,
+    )
+    app.state.redis_client = FakeRedis()
+
+    with TestClient(app) as client:
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            responses = list(
+                executor.map(
+                    lambda _: client.get("/api/v1/health/llm"),
+                    range(3),
+                )
+            )
+        assert [response.json()["status"] for response in responses] == [
+            "degraded",
+            "degraded",
+            "degraded",
+        ]
+        assert client.get("/api/v1/health/llm").json()["status"] == "degraded"
+        assert invocations == 1
+
+        release.set()
+        deadline = time.monotonic() + 0.2
+        while (
+            app.state.health_probe_coordinator.has_in_flight
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.005)
+        assert app.state.health_probe_coordinator.has_in_flight is False
+        assert client.get("/api/v1/health/llm").json()["status"] == "ok"
+        assert invocations == 2
+
+
+def test_slow_sync_probe_is_single_flight_and_restarts_after_completion(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    invocations = 0
+    release = threading.Event()
+
+    def slow_database(request: object) -> HealthComponent:
+        nonlocal invocations
+        del request
+        invocations += 1
+        assert release.wait(0.5)
+        return HealthComponent(
+            service="database",
+            status="ok",
+            detail="Database tersedia",
+            checked_at=datetime.now(UTC),
+        )
+
+    monkeypatch.setattr(health_routes, "PROBE_TIMEOUT_S", 0.02)
+    monkeypatch.setattr(health_routes, "database_health", slow_database)
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(default_llm_probe),
+        engine_factory=sqlite_engine,
+    )
+    app.state.redis_client = FakeRedis()
+
+    with TestClient(app) as client:
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            responses = list(
+                executor.map(
+                    lambda _: client.get("/api/v1/health/database"),
+                    range(4),
+                )
+            )
+        assert [response.json()["status"] for response in responses] == [
+            "unavailable",
+            "unavailable",
+            "unavailable",
+            "unavailable",
+        ]
+        assert client.get("/api/v1/health/database").json()["status"] == "unavailable"
+        assert invocations == 1
+
+        release.set()
+        deadline = time.monotonic() + 0.2
+        while (
+            app.state.health_probe_coordinator.has_in_flight
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.005)
+        assert app.state.health_probe_coordinator.has_in_flight is False
+        assert client.get("/api/v1/health/database").json()["status"] == "ok"
+        assert invocations == 2
+
+
+def test_probe_coordinator_close_is_bounded_for_uncooperative_task() -> None:
+    async def exercise() -> tuple[float, bool]:
+        release = asyncio.Event()
+        started = asyncio.Event()
+
+        async def uncooperative() -> HealthComponent:
+            started.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                await release.wait()
+            return HealthComponent(
+                service="llm",
+                status="ok",
+                detail="released",
+                checked_at=datetime.now(UTC),
+            )
+
+        coordinator = HealthProbeCoordinator()
+        waiter = asyncio.create_task(
+            coordinator.run(
+                "llm",
+                uncooperative,
+                timeout_s=0.01,
+                fallback=lambda: HealthComponent(
+                    service="llm",
+                    status="degraded",
+                    detail="timeout",
+                    checked_at=datetime.now(UTC),
+                ),
+            )
+        )
+        await started.wait()
+        assert (await waiter).status == "degraded"
+        began = time.monotonic()
+        await coordinator.close(timeout_s=0.01)
+        elapsed = time.monotonic() - began
+        release.set()
+        await asyncio.sleep(0)
+        return elapsed, coordinator.has_in_flight
+
+    elapsed, has_in_flight = asyncio.run(exercise())
+
+    assert elapsed < 0.1
+    assert has_in_flight is False
 
 
 def test_composite_probes_run_concurrently_and_keep_stable_order(
@@ -596,6 +764,26 @@ def test_default_postgres_engine_has_bounded_connect_timeout(
     assert calls == [
         (
             settings.database_url,
-            {"pool_pre_ping": True, "connect_args": {"connect_timeout": 2}},
+            {
+                "pool_pre_ping": True,
+                "connect_args": {
+                    "connect_timeout": 1,
+                    "options": "-c statement_timeout=750",
+                },
+            },
         )
     ]
+
+
+def test_api_redis_client_has_subsecond_socket_deadlines(tmp_path: Path) -> None:
+    app = create_app(
+        make_settings(tmp_path),
+        HealthProbeRegistry(default_llm_probe),
+        engine_factory=sqlite_engine,
+    )
+    kwargs = app.state.redis_client.connection_pool.connection_kwargs
+    try:
+        assert kwargs["socket_connect_timeout"] == 0.5
+        assert kwargs["socket_timeout"] == 0.5
+    finally:
+        app.state.redis_client.close()

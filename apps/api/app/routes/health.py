@@ -9,7 +9,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from worker.healthcheck import check_heartbeat
 
 from app.db import get_connection
-from app.health_contracts import HealthComponent, HealthProbeRegistry, HealthResponse
+from app.health_contracts import (
+    HealthComponent,
+    HealthProbeCoordinator,
+    HealthProbeRegistry,
+    HealthResponse,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["health"])
 PROBE_TIMEOUT_S = 1.0
@@ -82,6 +87,10 @@ def probes(request: Request) -> HealthProbeRegistry:
     return request.app.state.health_probes
 
 
+def coordinator(request: Request) -> HealthProbeCoordinator:
+    return request.app.state.health_probe_coordinator
+
+
 def unavailable(service: str) -> HealthComponent:
     details = {
         "database": "Database tidak tersedia",
@@ -102,23 +111,22 @@ async def bounded_sync_probe(
     request: Request,
     service: str,
 ) -> HealthComponent:
-    try:
-        return await asyncio.wait_for(
-            run_in_threadpool(probe, request),
-            timeout=PROBE_TIMEOUT_S,
-        )
-    except Exception:
-        return unavailable(service)
+    return await coordinator(request).run(
+        service,
+        lambda: run_in_threadpool(probe, request),
+        timeout_s=PROBE_TIMEOUT_S,
+        fallback=lambda: unavailable(service),
+    )
 
 
 async def bounded_llm_probe(request: Request) -> HealthComponent:
-    try:
-        return await asyncio.wait_for(
-            probes(request).llm(),
-            timeout=PROBE_TIMEOUT_S,
-        )
-    except Exception:
-        return unavailable("llm")
+    registry = probes(request)
+    return await coordinator(request).run(
+        "llm",
+        registry.probe,
+        timeout_s=min(PROBE_TIMEOUT_S, registry.timeout_s),
+        fallback=lambda: unavailable("llm"),
+    )
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -152,15 +160,15 @@ async def health(request: Request) -> HealthResponse:
 
 
 @router.get("/health/database", response_model=HealthComponent)
-def database(request: Request) -> HealthComponent:
-    return database_health(request)
+async def database(request: Request) -> HealthComponent:
+    return await bounded_sync_probe(database_health, request, "database")
 
 
 @router.get("/health/worker", response_model=HealthComponent)
-def worker(request: Request) -> HealthComponent:
-    return worker_health(request)
+async def worker(request: Request) -> HealthComponent:
+    return await bounded_sync_probe(worker_health, request, "worker")
 
 
 @router.get("/health/llm", response_model=HealthComponent)
 async def llm(request: Request) -> HealthComponent:
-    return await probes(request).llm()
+    return await bounded_llm_probe(request)
