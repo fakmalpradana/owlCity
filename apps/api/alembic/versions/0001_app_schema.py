@@ -820,16 +820,14 @@ def upgrade() -> None:
         postgresql_using="gist",
     )
 
+    op.execute("REVOKE ALL ON ALL TABLES IN SCHEMA app FROM PUBLIC")
+    op.execute("REVOKE ALL ON ALL SEQUENCES IN SCHEMA app FROM PUBLIC")
     op.execute(
         "GRANT USAGE ON SCHEMA app TO "
         "owlcity_api, owlcity_worker, owlcity_reader"
     )
     op.execute(
         "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA app "
-        "TO owlcity_api"
-    )
-    op.execute(
-        "GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA app "
         "TO owlcity_api"
     )
     op.execute(
@@ -844,8 +842,8 @@ def upgrade() -> None:
         "TO owlcity_worker"
     )
     op.execute(
-        "GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA app "
-        "TO owlcity_worker"
+        "GRANT USAGE ON SEQUENCE app.job_event_event_id_seq "
+        "TO owlcity_api, owlcity_worker"
     )
     op.execute(
         "GRANT SELECT ON ALL TABLES IN SCHEMA app TO owlcity_reader"
