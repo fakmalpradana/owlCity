@@ -12,6 +12,10 @@ belum, dan perintah persisnya. Tidak ada klaim `SHIP` atau production-ready.
 - Copilot Bahasa Indonesia dengan tool-calling nyata di atas basis data,
   provider default Qwen lokal via Ollama.
 - UI chat bilingual (ID/EN) dengan panel status provider dan transkrip tool.
+- Tinggi 150 bangunan AS 18 A diturunkan dari boundary surface CityGML dan
+  divalidasi silang dengan `bldg:measuredHeight`.
+- Viewer 3D sederhana: footprint diekstrusi setinggi bangunan, orbit/zoom/pick,
+  dan seleksi hasil tool LLM ikut tersorot di viewer.
 
 ## Yang belum dan sengaja ditunda
 
@@ -19,7 +23,8 @@ belum, dan perintah persisnya. Tidak ada klaim `SHIP` atau production-ready.
 |---|---|---|
 | Image `owlcity/3dcitydb-pg:5.1.0-arm64` | belum dibuild | dipakai `postgis/postgis:16-3.4` untuk demo; schema `citydb`/`citydb_pkg` dibuat kosong sebagai shim agar grant migration lulus |
 | Import geometry via `citydb-tool` | belum | loader hanya memuat metadata; `findings.geometryImported = false` |
-| Viewer 3D (`apps/web`, Three.js/3D Tiles) | belum ada | scope hari ini adalah LLM; presentasi 3DCityDB besok |
+| Viewer 3D produksi (`apps/web`, Next.js, 3D Tiles) | belum ada | viewer demo adalah footprint yang diekstrusi di halaman statis, bukan mesh LOD2/LOD3 asli |
+| Geometri LOD3 DTETI di viewer | belum | dataset DTETI belum punya footprint turunan, viewer menampilkan pesan kosong untuk dataset itu |
 | UI di port 3000 | tidak dipakai | UI statis disajikan API di `/ui/`; port 8000 sudah dipakai container `convertwin-api-1` di mesin ini, jadi API demo memakai **8010** |
 | Persistensi conversation/tool_run ke DB | belum | riwayat chat dipegang browser; tabel `app.conversation` sudah ada untuk nanti |
 | Gemini | jalur siap, belum diuji | butuh `GEMINI_API_KEY` yang diisi sendiri oleh pengguna |
@@ -73,6 +78,48 @@ Hasil yang teramati:
 | DTETI UGM (LOD3) — `lod3_DTETI1.gml` | 1722 | 0 | lod3 | EPSG:32749 | 1722 `GenericCityObject`, 6 `gml:id` duplikat dilewati dan dicatat di `findings.duplicateGmlIds`; satu logical building `logical:DTETI` |
 | AS 18 A (LOD2) — `lod2_AS_18_A.gml` | 450 | 450 | lod2 | EPSG:32748 | 450 `Building` |
 
+## Menurunkan tinggi bangunan
+
+Sumber AS 18 A memecah setiap bangunan nyata menjadi tiga `bldg:Building`
+(`<base>_FLOOR`, `<base>_WALL`, `<base>_ROOF`) yang berbagi prefiks `gml:name`.
+Tinggi dihitung dari geometri, bukan dari atribut:
+
+```text
+tinggi = max(z RoofSurface) - min(z GroundSurface)
+```
+
+```bash
+MIGRATION_DATABASE_URL="postgresql+psycopg://postgres:owlcity-postgres-dev@127.0.0.1:5432/citydb" python3 scripts/derive_building_heights.py --file ../../data/citygml/lod2_AS_18_A.gml --source-filename lod2_AS_18_A.gml
+```
+
+Hasil yang teramati: **150 bangunan**, tidak ada grup yang tidak lengkap,
+tinggi 1.907 m sampai 225.682 m, median 6.544 m. `bldg:measuredHeight` dipakai
+sebagai pembanding independen dan **cocok untuk seluruh 150 bangunan** dalam
+toleransi 0.5 m, jadi angka geometris ini bukan tebakan. Tinggi bersifat relatif
+terhadap bidang tanah model (GroundSurface z = 0 pada sumber ini); tidak ada
+elevasi absolut dan tidak ada yang dikarang.
+
+Setiap bangunan disimpan sebagai satu `app.logical_building`
+(`method = 'shared_name_prefix'`, tiga feature sumber sebagai member) plus satu
+`app.building_profile` berisi tinggi, ring footprint, dan provenance formulanya.
+
+## Viewer 3D dan seleksi lewat LLM
+
+Viewer memakai Three.js yang di-vendor ke `apps/api/app/static/vendor/`, tanpa
+CDN dan tanpa build step. Footprint diekstrusi setinggi bangunan; drag = orbit,
+scroll = zoom, klik = pilih satu bangunan.
+
+Tool `select_buildings_by_height` mengembalikan `highlightedBuildingIds`, dan UI
+menyorot id tersebut di viewer. Contoh yang sudah diuji:
+
+| Prompt | Argumen tool | Hasil |
+|---|---|---|
+| "Pilih bangunan dengan tinggi di atas 50 meter" | `minHeightM: 50` | 6 bangunan tersorot, id dan tinggi disebut di chat |
+| "Pilih bangunan yang tingginya antara 10 dan 20 meter" | `minHeightM: 10, maxHeightM: 20` | 26 bangunan tersorot |
+
+Batas baris untuk daftar di chat adalah 25, sedangkan penyorotan di viewer
+memakai seluruh hasil yang cocok.
+
 ## Mengaktifkan Gemini
 
 Isi sendiri di `.env.demo` (file ini diabaikan Git, jangan kirim key lewat chat):
@@ -94,15 +141,19 @@ kredensial database.
    Gemini merah bila belum diaktifkan. Ini bukti tidak ada fallback tersembunyi.
 2. Pilih dataset **DTETI UGM (LOD3)**. Panel Info dataset menampilkan 1722 objek,
    LOD3, EPSG:32749 → EPSG:4326, langsung dari basis data.
-3. Tanya: *"Ringkas dataset yang aktif"*. Tunjukkan urutan transkrip:
+3. Pilih dataset **AS 18 A (LOD2)** untuk bagian 3D: 150 bangunan muncul di
+   viewer. Orbit, zoom, lalu klik satu bangunan untuk melihat id dan tingginya.
+4. Tanya: *"Pilih bangunan dengan tinggi di atas 50 meter"*. Tunjukkan bahwa
+   bangunan tersorot biru di viewer dan chat menyebut id beserta tingginya.
+5. Kembali ke **DTETI UGM (LOD3)**. Tanya: *"Ringkas dataset yang aktif"*. Tunjukkan urutan transkrip:
    `Memanggil tool: get_dataset_summary` → `Hasil tool` → jawaban Bahasa Indonesia.
    Tekankan angkanya sama dengan panel, jadi bukan halusinasi.
-4. Tanya: *"Cari objek bernama Tangga lalu tampilkan detail salah satunya"*.
+6. Tanya: *"Cari objek bernama Tangga lalu tampilkan detail salah satunya"*.
    Model merangkai dua tool: `search_buildings` → `get_building_details`.
-5. Ganti **Bahasa antarmuka** ke English. Label UI berubah, prompt sistem Copilot
+7. Ganti **Bahasa antarmuka** ke English. Label UI berubah, prompt sistem Copilot
    tetap Bahasa Indonesia (lihat panel Catatan).
-6. Ganti dataset ke **AS 18 A (LOD2)** dan tanya ringkasannya untuk menunjukkan
-   tool bekerja per-dataset, bukan hardcode.
+8. Tekankan viewer DTETI masih kosong: geometri LOD3 belum diimpor, dan itu
+   memang pekerjaan 3DCityDB besok.
 
 Fallback bila Ollama mati saat demo: panel provider akan merah dengan pesan
 `ollama pull qwen2.5:3b`; pilih Gemini secara eksplisit bila sudah diaktifkan.
@@ -114,7 +165,7 @@ Jangan berpura-pura jalur lokal masih hidup.
 PYTHONPATH=apps/api:apps/worker python3 -m pytest tests/foundation apps/api/tests apps/worker/tests -q
 ```
 
-Hasil teramati: **140 passed, 11 skipped**. Sebelas skip adalah pemeriksaan
+Hasil teramati: **144 passed, 11 skipped**. Sebelas skip adalah pemeriksaan
 PostGIS/grant yang memerlukan `MIGRATION_DATABASE_URL` di environment pytest.
 
 ```bash

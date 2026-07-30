@@ -36,7 +36,37 @@ def test_specifications_expose_only_read_only_tools() -> None:
         "get_dataset_summary",
         "search_buildings",
         "get_building_details",
+        "select_buildings_by_height",
     ]
+
+
+def test_height_selection_needs_at_least_one_bound() -> None:
+    with pytest.raises(tools.ToolError, match="minHeightM atau maxHeightM"):
+        tools.execute(SimpleNamespace(), "select_buildings_by_height",
+                      {"datasetId": "8b1a0e26-0f6c-4a4e-9d0e-1c0f5c2a7d31"})
+
+
+def test_height_selection_rejects_inverted_bounds() -> None:
+    with pytest.raises(tools.ToolError, match="tidak boleh lebih besar"):
+        tools.execute(SimpleNamespace(), "select_buildings_by_height",
+                      {"datasetId": "8b1a0e26-0f6c-4a4e-9d0e-1c0f5c2a7d31",
+                       "minHeightM": 50, "maxHeightM": 10})
+
+
+def test_height_selection_rejects_non_numeric_bound() -> None:
+    with pytest.raises(tools.ToolError, match="angka dalam meter"):
+        tools.execute(SimpleNamespace(), "select_buildings_by_height",
+                      {"datasetId": "8b1a0e26-0f6c-4a4e-9d0e-1c0f5c2a7d31",
+                       "minHeightM": "tinggi sekali"})
+
+
+def test_system_prompt_names_the_active_dataset_without_an_extra_user_turn() -> None:
+    prompt = llm.system_prompt("8b1a0e26-0f6c-4a4e-9d0e-1c0f5c2a7d31")
+    assert "datasetId=8b1a0e26-0f6c-4a4e-9d0e-1c0f5c2a7d31" in prompt
+    messages = llm.ollama_messages(
+        [{"role": "user", "content": "berapa?"}], "8b1a0e26-0f6c-4a4e-9d0e-1c0f5c2a7d31"
+    )
+    assert [message["role"] for message in messages] == ["system", "user"]
 
 
 def test_system_prompt_is_indonesian_and_forbids_invention() -> None:
@@ -62,7 +92,8 @@ async def test_turn_events_run_tool_then_answer(monkeypatch: pytest.MonkeyPatch)
         [{"type": "delta", "text": "Dataset berisi 3 objek."}],
     ])
 
-    def fake_stream(provider: str, settings: Any, history: list[dict[str, Any]], client: Any):
+    def fake_stream(provider: str, settings: Any, history: list[dict[str, Any]],
+                    client: Any, dataset_id: str | None = None):
         async def generate():
             for frame in next(rounds):
                 yield frame
@@ -86,7 +117,8 @@ async def test_turn_events_run_tool_then_answer(monkeypatch: pytest.MonkeyPatch)
 
 @pytest.mark.anyio
 async def test_turn_events_reports_unavailable_provider(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_stream(provider: str, settings: Any, history: list[dict[str, Any]], client: Any):
+    def fake_stream(provider: str, settings: Any, history: list[dict[str, Any]],
+                    client: Any, dataset_id: str | None = None):
         raise llm.ProviderUnavailable("Gemini belum aktif")
 
     monkeypatch.setattr(api_v1, "provider_stream", fake_stream)

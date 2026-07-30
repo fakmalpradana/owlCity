@@ -27,6 +27,13 @@ DESCRIPTIONS = {
         "Ambil detail satu objek kota berdasarkan gml_id, termasuk atribut generik "
         "CityGML dan extent objek tersebut."
     ),
+    "select_buildings_by_height": (
+        "Pilih bangunan berdasarkan tinggi dalam meter, kembalikan daftar id bangunannya, "
+        "dan sorot bangunan itu di viewer 3D. Pemetaan argumen yang benar: "
+        "'di atas 50 meter' atau 'lebih dari 50 m' atau 'minimal 50 m' -> {minHeightM: 50}. "
+        "'di bawah 10 meter' atau 'kurang dari 10 m' atau 'maksimal 10 m' -> {maxHeightM: 10}. "
+        "'antara 10 dan 20 meter' -> {minHeightM: 10, maxHeightM: 20}."
+    ),
 }
 SCHEMAS: dict[str, dict[str, Any]] = {
     "get_dataset_summary": {
@@ -55,7 +62,26 @@ SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["datasetId", "gmlId"],
         "additionalProperties": False,
     },
+    "select_buildings_by_height": {
+        "type": "object",
+        "properties": {
+            "datasetId": {"type": "string", "description": "UUID dataset"},
+            "minHeightM": {
+                "type": "number",
+                "description": "Batas BAWAH tinggi dalam meter. Untuk 'di atas X meter', "
+                               "'lebih dari X', atau 'minimal X', isi X di sini.",
+            },
+            "maxHeightM": {
+                "type": "number",
+                "description": "Batas ATAS tinggi dalam meter. Untuk 'di bawah X meter', "
+                               "'kurang dari X', atau 'maksimal X', isi X di sini.",
+            },
+        },
+        "required": ["datasetId"],
+        "additionalProperties": False,
+    },
 }
+HEIGHT_GENERATOR = "owlcity-height-deriver/0.1.0"
 
 
 class ToolError(Exception):
@@ -218,10 +244,112 @@ def get_building_details(connection: Connection, arguments: dict[str, Any]) -> d
     }
 
 
+def optional_number(arguments: dict[str, Any], key: str) -> float | None:
+    raw = arguments.get(key)
+    if raw is None or raw == "":
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        raise ToolError(f"{key} harus berupa angka dalam meter, bukan '{raw}'") from None
+
+
+def select_buildings_by_height(connection: Connection, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Select derived logical buildings by height so the viewer can highlight them."""
+    dataset_id = dataset_uuid(arguments)
+    minimum = optional_number(arguments, "minHeightM")
+    maximum = optional_number(arguments, "maxHeightM")
+    if minimum is None and maximum is None:
+        raise ToolError("Sebutkan minHeightM atau maxHeightM dalam meter")
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ToolError("minHeightM tidak boleh lebih besar dari maxHeightM")
+    query = text("""SELECT object_id, profile->>'logicalName' AS logical_name,
+                    (profile->>'heightM')::double precision AS height_m
+                    FROM app.building_profile
+                    WHERE dataset_id = :dataset_id
+                      AND generator_version = :generator
+                      AND (CAST(:minimum AS double precision) IS NULL
+                           OR (profile->>'heightM')::double precision >= :minimum)
+                      AND (CAST(:maximum AS double precision) IS NULL
+                           OR (profile->>'heightM')::double precision <= :maximum)
+                    ORDER BY height_m DESC""")
+    parameters = {"dataset_id": dataset_id, "generator": HEIGHT_GENERATOR,
+                  "minimum": minimum, "maximum": maximum}
+    rows = connection.execute(query, parameters).mappings().all()
+    if not rows:
+        available = connection.execute(
+            text("""SELECT count(*) FROM app.building_profile
+                    WHERE dataset_id = :dataset_id AND generator_version = :generator"""),
+            {"dataset_id": dataset_id, "generator": HEIGHT_GENERATOR},
+        ).scalar_one()
+        if available == 0:
+            raise ToolError(
+                f"Dataset {dataset_id} belum punya tinggi bangunan turunan; "
+                "jalankan scripts/derive_building_heights.py lebih dulu"
+            )
+    selected = [
+        {"buildingId": row["object_id"], "logicalName": row["logical_name"],
+         "heightM": round(row["height_m"], 2)}
+        for row in rows
+    ]
+    return {
+        "datasetId": str(dataset_id),
+        "filter": {"minHeightM": minimum, "maxHeightM": maximum},
+        "matchCount": len(selected),
+        "returnedCount": min(len(selected), MAX_ROWS),
+        "rowLimit": MAX_ROWS,
+        # Every match is highlighted in the viewer; only the first rows are listed.
+        "highlightedBuildingIds": [item["buildingId"] for item in selected],
+        "buildings": selected[:MAX_ROWS],
+        "heightSource": "max(z RoofSurface) - min(z GroundSurface) dari CityGML sumber",
+    }
+
+
+def building_footprints(connection: Connection, dataset_id: UUID) -> dict[str, Any]:
+    """Footprints and heights for the 3D viewer, centred on the dataset origin."""
+    rows = connection.execute(
+        text("""SELECT object_id, profile FROM app.building_profile
+                WHERE dataset_id = :dataset_id AND generator_version = :generator
+                ORDER BY object_id"""),
+        {"dataset_id": dataset_id, "generator": HEIGHT_GENERATOR},
+    ).mappings().all()
+    buildings = []
+    xs: list[float] = []
+    ys: list[float] = []
+    for row in rows:
+        profile = row["profile"]
+        ring = profile.get("footprintRing") or []
+        if len(ring) < 3:
+            continue
+        xs.extend(point[0] for point in ring)
+        ys.extend(point[1] for point in ring)
+        buildings.append({
+            "buildingId": row["object_id"],
+            "logicalName": profile.get("logicalName"),
+            "heightM": profile.get("heightM"),
+            "ring": ring,
+        })
+    if not buildings:
+        return {"datasetId": str(dataset_id), "crs": None, "origin": None, "buildings": []}
+    origin = [(min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2]
+    for building in buildings:
+        # Centimetre precision is plenty for the viewer and keeps the payload small.
+        building["ring"] = [[round(point[0] - origin[0], 2), round(point[1] - origin[1], 2)]
+                            for point in building["ring"]]
+    return {
+        "datasetId": str(dataset_id),
+        "crs": rows[0]["profile"].get("footprintCrs"),
+        "origin": origin,
+        "extentM": [max(xs) - min(xs), max(ys) - min(ys)],
+        "buildings": buildings,
+    }
+
+
 HANDLERS = {
     "get_dataset_summary": get_dataset_summary,
     "search_buildings": search_buildings,
     "get_building_details": get_building_details,
+    "select_buildings_by_height": select_buildings_by_height,
 }
 
 

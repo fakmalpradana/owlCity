@@ -35,6 +35,18 @@ SYSTEM_PROMPT = (
 )
 
 
+def system_prompt(dataset_id: str | None) -> str:
+    """The system prompt, optionally naming the active dataset.
+
+    The active dataset goes here rather than into an extra user message: two
+    consecutive user turns make some chat templates drop the turn entirely, and
+    the model then answers nothing.
+    """
+    if not dataset_id:
+        return SYSTEM_PROMPT
+    return f"{SYSTEM_PROMPT}\nDataset aktif yang harus dipakai: datasetId={dataset_id}\n"
+
+
 class ProviderUnavailable(Exception):
     """The requested provider cannot serve the request; never fall back silently."""
 
@@ -84,8 +96,11 @@ def ollama_tools(specifications: Sequence[Mapping[str, Any]]) -> list[dict[str, 
     ]
 
 
-def ollama_messages(history: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+def ollama_messages(history: Sequence[Mapping[str, Any]],
+                    dataset_id: str | None = None) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": system_prompt(dataset_id)},
+    ]
     for entry in history:
         if entry["role"] == "tool":
             messages.append({"role": "tool", "content": entry["content"],
@@ -122,10 +137,11 @@ async def ollama_chat(
     history: Sequence[Mapping[str, Any]],
     specifications: Sequence[Mapping[str, Any]],
     client: httpx.AsyncClient,
+    dataset_id: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     payload = {
         "model": model,
-        "messages": ollama_messages(history),
+        "messages": ollama_messages(history, dataset_id),
         "tools": ollama_tools(specifications),
         "stream": True,
         "options": {"temperature": 0.2},
@@ -183,13 +199,14 @@ async def gemini_chat(
     model: str,
     history: Sequence[Mapping[str, Any]],
     specifications: Sequence[Mapping[str, Any]],
+    dataset_id: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     from google import genai
     from google.genai import types
 
     client = genai.Client(api_key=api_key)
     config = types.GenerateContentConfig(
-        system_instruction=SYSTEM_PROMPT,
+        system_instruction=system_prompt(dataset_id),
         temperature=0.2,
         tools=[types.Tool(function_declarations=[
             types.FunctionDeclaration(

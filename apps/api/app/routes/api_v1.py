@@ -65,6 +65,16 @@ def read_object_details(
         raise HTTPException(status_code=404, detail=str(error)) from None
 
 
+@router.get("/datasets/{dataset_id}/buildings")
+def read_building_footprints(
+    dataset_id: str, connection: Connection = Depends(get_reader_connection)
+) -> dict[str, Any]:
+    try:
+        return tools.building_footprints(connection, tools.dataset_uuid({"datasetId": dataset_id}))
+    except tools.ToolError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from None
+
+
 @router.get("/copilot/providers")
 async def read_providers(request: Request) -> dict[str, Any]:
     settings = config_of(request)
@@ -105,18 +115,19 @@ def run_tool(engine: Any, name: str, arguments: dict[str, Any]) -> dict[str, Any
 
 
 def provider_stream(
-    provider: str, settings: Any, history: list[dict[str, Any]], client: httpx.AsyncClient
+    provider: str, settings: Any, history: list[dict[str, Any]], client: httpx.AsyncClient,
+    dataset_id: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     specifications = tools.specifications()
     if provider == "ollama":
         return llm.ollama_chat(settings.ollama_base_url, settings.ollama_model,
-                               history, specifications, client)
+                               history, specifications, client, dataset_id)
     if not settings.gemini_enabled or not settings.gemini_api_key or not settings.gemini_model:
         raise llm.ProviderUnavailable(
             "Gemini belum aktif; isi GEMINI_ENABLED, GEMINI_MODEL, dan GEMINI_API_KEY di .env"
         )
     return llm.gemini_chat(settings.gemini_api_key, settings.gemini_model,
-                           history, specifications)
+                           history, specifications, dataset_id)
 
 
 async def turn_events(request: Request, body: ChatRequest) -> AsyncIterator[str]:
@@ -126,19 +137,14 @@ async def turn_events(request: Request, body: ChatRequest) -> AsyncIterator[str]
     history: list[dict[str, Any]] = [
         {"role": message.role, "content": message.content} for message in body.messages
     ]
-    if body.dataset_id:
-        history.insert(
-            len(history) - 1,
-            {"role": "user",
-             "content": f"Dataset aktif yang harus dipakai: datasetId={body.dataset_id}"},
-        )
     yield sse("start", {"provider": body.provider, "model": model})
     try:
         async with httpx.AsyncClient() as client:
             for round_index in range(MAX_TOOL_ROUNDS):
                 answer: list[str] = []
                 calls: list[dict[str, Any]] = []
-                async for frame in provider_stream(body.provider, settings, history, client):
+                async for frame in provider_stream(body.provider, settings, history, client,
+                                                   body.dataset_id):
                     if frame["type"] == "delta":
                         answer.append(frame["text"])
                         yield sse("delta", {"text": frame["text"]})
