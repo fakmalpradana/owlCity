@@ -30,8 +30,10 @@ DESCRIPTIONS = {
     "select_buildings_by_height": (
         "Pilih bangunan berdasarkan tinggi dalam meter, kembalikan daftar id bangunannya, "
         "dan sorot bangunan itu di viewer 3D. Pemetaan argumen yang benar: "
-        "'di atas 50 meter' atau 'lebih dari 50 m' atau 'minimal 50 m' -> {minHeightM: 50}. "
-        "'di bawah 10 meter' atau 'kurang dari 10 m' atau 'maksimal 10 m' -> {maxHeightM: 10}. "
+        "'di atas 50 meter', 'lebih dari 50 m', 'lebih tinggi dari 50 m', atau "
+        "'minimal 50 m' -> {minHeightM: 50}. "
+        "'di bawah 10 meter', 'kurang dari 10 m', 'lebih rendah dari 10 m', atau "
+        "'maksimal 10 m' -> {maxHeightM: 10}. "
         "'antara 10 dan 20 meter' -> {minHeightM: 10, maxHeightM: 20}."
     ),
 }
@@ -69,12 +71,14 @@ SCHEMAS: dict[str, dict[str, Any]] = {
             "minHeightM": {
                 "type": "number",
                 "description": "Batas BAWAH tinggi dalam meter. Untuk 'di atas X meter', "
-                               "'lebih dari X', atau 'minimal X', isi X di sini.",
+                               "'lebih dari X', 'lebih tinggi dari X', atau 'minimal X', "
+                               "isi X di sini. JANGAN pakai maxHeightM untuk kasus ini.",
             },
             "maxHeightM": {
                 "type": "number",
                 "description": "Batas ATAS tinggi dalam meter. Untuk 'di bawah X meter', "
-                               "'kurang dari X', atau 'maksimal X', isi X di sini.",
+                               "'kurang dari X', 'lebih rendah dari X', atau 'maksimal X', "
+                               "isi X di sini. JANGAN pakai minHeightM untuk kasus ini.",
             },
         },
         "required": ["datasetId"],

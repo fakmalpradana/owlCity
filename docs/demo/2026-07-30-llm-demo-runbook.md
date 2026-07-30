@@ -16,6 +16,7 @@ belum, dan perintah persisnya. Tidak ada klaim `SHIP` atau production-ready.
   divalidasi silang dengan `bldg:measuredHeight`.
 - Viewer 3D sederhana: footprint diekstrusi setinggi bangunan, orbit/zoom/pick,
   dan seleksi hasil tool LLM ikut tersorot di viewer.
+- Kedua provider terbukti memanggil tool dengan benar: Qwen lokal dan Gemini.
 
 ## Yang belum dan sengaja ditunda
 
@@ -27,7 +28,7 @@ belum, dan perintah persisnya. Tidak ada klaim `SHIP` atau production-ready.
 | Geometri LOD3 DTETI di viewer | belum | dataset DTETI belum punya footprint turunan, viewer menampilkan pesan kosong untuk dataset itu |
 | UI di port 3000 | tidak dipakai | UI statis disajikan API di `/ui/`; port 8000 sudah dipakai container `convertwin-api-1` di mesin ini, jadi API demo memakai **8010** |
 | Persistensi conversation/tool_run ke DB | belum | riwayat chat dipegang browser; tabel `app.conversation` sudah ada untuk nanti |
-| Gemini | jalur siap, belum diuji | butuh `GEMINI_API_KEY` yang diisi sendiri oleh pengguna |
+| Gemini | **terbukti jalan** | model `gemini-flash-latest`; `gemini-2.5-flash` menolak dengan 404 "no longer available to new users" |
 
 ## Menyalakan demo
 
@@ -136,11 +137,26 @@ Dua penanganan yang sudah dipasang:
    kejadian ini terlihat, tidak disembunyikan. Repair dibatasi satu kali per
    giliran.
 
-Bila masih rewel saat demo, ganti ke model yang lebih kuat tanpa ubah kode:
+### Soal ukuran model lokal
+
+`qwen2.5:7b` sudah terpasang, tetapi **jangan dipakai untuk demo ini**. Pada
+lima prompt seleksi tinggi, 3b benar 5/5 sedangkan 7b menukar arah dua kali
+("diatas 10 meter" dan "lebih tinggi dari 5 meter" menjadi `maxHeightM`). Tetap
+di `qwen2.5:3b`. Untuk berganti tanpa ubah kode:
 
 ```dotenv
 OLLAMA_MODEL=qwen2.5:7b
 ```
+
+### Tabel bukti pemanggilan tool
+
+Diuji pada kedua provider, seluruhnya `start → toolCall → toolResult → done`:
+
+| Prompt | Ollama qwen2.5:3b | Gemini flash-latest |
+|---|---|---|
+| "pilih bangunan diatas 10 meter" | 42 cocok | 42 cocok |
+| "bangunan mana yang di bawah 3 meter?" | 12 cocok | 12 cocok |
+| "ringkas dataset yang aktif" | `get_dataset_summary` | `get_dataset_summary` |
 
 ## Mengaktifkan Gemini
 
@@ -148,9 +164,13 @@ Isi sendiri di `.env.demo` (file ini diabaikan Git, jangan kirim key lewat chat)
 
 ```dotenv
 GEMINI_ENABLED=true
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-flash-latest
 GEMINI_API_KEY=<isi sendiri>
 ```
+
+Pakai alias `gemini-flash-latest`. Nama `gemini-2.5-flash` dan
+`gemini-2.5-flash-lite` masih muncul di `models.list()` tetapi menolak
+`generateContent` dengan 404 "no longer available to new users".
 
 Lalu jalankan ulang `./scripts/demo_up.sh`. Provider Gemini hanya dipakai bila
 dipilih eksplisit di UI; tidak ada fallback otomatis dari Ollama ke Gemini, dan
@@ -187,7 +207,7 @@ Jangan berpura-pura jalur lokal masih hidup.
 PYTHONPATH=apps/api:apps/worker python3 -m pytest tests/foundation apps/api/tests apps/worker/tests -q
 ```
 
-Hasil teramati: **147 passed, 11 skipped**. Sebelas skip adalah pemeriksaan
+Hasil teramati: **152 passed, 11 skipped**. Sebelas skip adalah pemeriksaan
 PostGIS/grant yang memerlukan `MIGRATION_DATABASE_URL` di environment pytest.
 
 ```bash

@@ -144,6 +144,7 @@ async def turn_events(request: Request, body: ChatRequest) -> AsyncIterator[str]
     ]
     yield sse("start", {"provider": body.provider, "model": model})
     repaired = False
+    tool_ran = False
     try:
         async with httpx.AsyncClient() as client:
             for round_index in range(MAX_TOOL_ROUNDS):
@@ -158,7 +159,9 @@ async def turn_events(request: Request, body: ChatRequest) -> AsyncIterator[str]
                         calls = frame["toolCalls"]
                 if not calls:
                     narration = "".join(answer)
-                    if not repaired and narrates_a_tool(narration):
+                    # Once a tool has run, prose naming that tool is a legitimate
+                    # answer citing its source, not a narrated non-call.
+                    if not tool_ran and not repaired and narrates_a_tool(narration):
                         # Small models sometimes describe the call instead of making
                         # it. Ask once, visibly, rather than passing the narration
                         # off as a real answer.
@@ -173,17 +176,33 @@ async def turn_events(request: Request, body: ChatRequest) -> AsyncIterator[str]
                                 "toolCalls": calls})
                 for call in calls:
                     yield sse("toolCall", {"name": call["name"], "arguments": call["arguments"]})
-                    result = await run_in_threadpool(engine_tool, engine, call)
+                    result = await run_in_threadpool(engine_tool, engine, call, body.dataset_id)
+                    tool_ran = tool_ran or "error" not in result
                     yield sse("toolResult", {"name": call["name"], "result": result})
                     history.append({"role": "tool", "name": call["name"],
                                     "content": json.dumps(result, ensure_ascii=False)})
-            yield sse("error", {"detail": f"Batas {MAX_TOOL_ROUNDS} putaran tool tercapai"})
+            # Reaching the round limit is only an error when nothing was answered.
+            if "".join(answer).strip():
+                yield sse("done", {"round": MAX_TOOL_ROUNDS - 1,
+                                   "roundLimitReached": True})
+            else:
+                yield sse("error", {"detail": f"Batas {MAX_TOOL_ROUNDS} putaran tool tercapai"})
     except llm.ProviderUnavailable as error:
         yield sse("error", {"detail": str(error)})
 
 
-def engine_tool(engine: Any, call: dict[str, Any]) -> dict[str, Any]:
-    return run_tool(engine, call["name"], call.get("arguments") or {})
+def engine_tool(engine: Any, call: dict[str, Any],
+                dataset_id: str | None = None) -> dict[str, Any]:
+    """Run a tool, supplying the UI's active dataset when the model omitted it.
+
+    The dataset is chosen in the UI, so a model that forgets to repeat the UUID
+    should not turn into a tool error. An explicit datasetId from the model is
+    kept, so asking about another dataset still works.
+    """
+    arguments = dict(call.get("arguments") or {})
+    if dataset_id and "datasetId" in tools.SCHEMAS.get(call["name"], {}).get("properties", {}):
+        arguments.setdefault("datasetId", dataset_id)
+    return run_tool(engine, call["name"], arguments)
 
 
 @router.post("/copilot/chat")

@@ -27,7 +27,10 @@ curl -sf "${OLLAMA_BASE_URL}/api/tags" | grep -q "${OLLAMA_MODEL}" \
 
 echo "==> api on http://127.0.0.1:${PORT}"
 pkill -f "uvicorn app.main:create_app" 2>/dev/null || true
-PYTHONPATH=apps/api:apps/worker nohup python3 -m uvicorn app.main:create_app \
+# setsid via perl: macOS has no setsid(1), and a plain background job dies with
+# the caller's process group.
+PYTHONPATH=apps/api:apps/worker nohup perl -e 'use POSIX; setsid; exec @ARGV' -- \
+  python3 -m uvicorn app.main:create_app \
   --factory --host 127.0.0.1 --port "$PORT" >/tmp/owlcity-api.log 2>&1 &
 until curl -sf "http://127.0.0.1:${PORT}/api/v1/health" >/dev/null; do sleep 1; done
 

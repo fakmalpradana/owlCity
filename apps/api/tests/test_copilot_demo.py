@@ -101,7 +101,7 @@ async def test_turn_events_run_tool_then_answer(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(api_v1, "provider_stream", fake_stream)
     monkeypatch.setattr(api_v1, "engine_tool",
-                        lambda engine, call: {"objectCount": 3})
+                        lambda engine, call, dataset_id=None: {"objectCount": 3})
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
         copilot_config=SimpleNamespace(ollama_model="qwen2.5:3b", gemini_model=""),
         reader_db_engine=object(),
@@ -155,7 +155,8 @@ async def test_turn_events_repair_once_when_the_tool_is_only_described(
         return generate()
 
     monkeypatch.setattr(api_v1, "provider_stream", fake_stream)
-    monkeypatch.setattr(api_v1, "engine_tool", lambda engine, call: {"matchCount": 42})
+    monkeypatch.setattr(api_v1, "engine_tool",
+                        lambda engine, call, dataset_id=None: {"matchCount": 42})
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
         copilot_config=SimpleNamespace(ollama_model="qwen2.5:3b", gemini_model=""),
         reader_db_engine=object(),
@@ -193,3 +194,104 @@ async def test_turn_events_repair_only_once(monkeypatch: pytest.MonkeyPatch) -> 
 def test_narrates_a_tool_ignores_ordinary_answers() -> None:
     assert api_v1.narrates_a_tool("Saya akan memanggil select_buildings_by_height.")
     assert not api_v1.narrates_a_tool("Ada 42 bangunan di atas 10 meter.")
+
+
+def test_engine_tool_supplies_the_active_dataset_when_the_model_omits_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(api_v1, "run_tool",
+                        lambda engine, name, arguments: seen.update(arguments) or {"ok": True})
+
+    api_v1.engine_tool(object(), {"name": "select_buildings_by_height",
+                                  "arguments": {"minHeightM": 10}}, "dataset-from-ui")
+
+    assert seen == {"minHeightM": 10, "datasetId": "dataset-from-ui"}
+
+
+def test_engine_tool_keeps_an_explicit_dataset_from_the_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(api_v1, "run_tool",
+                        lambda engine, name, arguments: seen.update(arguments) or {"ok": True})
+
+    api_v1.engine_tool(object(), {"name": "get_dataset_summary",
+                                  "arguments": {"datasetId": "other-dataset"}}, "dataset-from-ui")
+
+    assert seen == {"datasetId": "other-dataset"}
+
+
+@pytest.mark.anyio
+async def test_no_repair_when_a_tool_already_ran_and_the_answer_cites_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The system prompt asks the model to name its source, so citing a tool in
+    the final answer must not be mistaken for a narrated non-call."""
+    rounds = iter([
+        [{"type": "toolCalls", "toolCalls": [
+            {"name": "select_buildings_by_height", "arguments": {"minHeightM": 10}}]}],
+        [{"type": "delta",
+          "text": "Menurut select_buildings_by_height ada 42 bangunan di atas 10 meter."}],
+    ])
+
+    def fake_stream(provider: str, settings: Any, history: list[dict[str, Any]],
+                    client: Any, dataset_id: str | None = None):
+        async def generate():
+            for frame in next(rounds):
+                yield frame
+        return generate()
+
+    monkeypatch.setattr(api_v1, "provider_stream", fake_stream)
+    monkeypatch.setattr(api_v1, "engine_tool",
+                        lambda engine, call, dataset_id=None: {"matchCount": 42})
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        copilot_config=SimpleNamespace(ollama_model="qwen2.5:3b", gemini_model=""),
+        reader_db_engine=object(),
+    )))
+    body = api_v1.ChatRequest(provider="ollama", messages=[{"role": "user", "content": "10 m?"}])
+
+    events = events_of("".join([chunk async for chunk in api_v1.turn_events(request, body)]))
+
+    assert [name for name, _ in events] == [
+        "start", "toolCall", "toolResult", "delta", "done",
+    ]
+
+
+@pytest.mark.anyio
+async def test_round_limit_with_an_answer_ends_as_done_not_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_stream(provider: str, settings: Any, history: list[dict[str, Any]],
+                    client: Any, dataset_id: str | None = None):
+        async def generate():
+            yield {"type": "delta", "text": "Ada 42 bangunan."}
+            yield {"type": "toolCalls", "toolCalls": [
+                {"name": "search_buildings", "arguments": {"nameContains": "Tangga"}}]}
+        return generate()
+
+    monkeypatch.setattr(api_v1, "provider_stream", fake_stream)
+    monkeypatch.setattr(api_v1, "engine_tool",
+                        lambda engine, call, dataset_id=None: {"matchCount": 2})
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        copilot_config=SimpleNamespace(ollama_model="qwen2.5:3b", gemini_model=""),
+        reader_db_engine=object(),
+    )))
+    body = api_v1.ChatRequest(provider="ollama", messages=[{"role": "user", "content": "hm?"}])
+
+    events = events_of("".join([chunk async for chunk in api_v1.turn_events(request, body)]))
+
+    assert [name for name, _ in events][-1] == "done"
+    assert events[-1][1]["roundLimitReached"] is True
+
+
+def test_gemini_replays_the_thought_signature_of_a_function_call() -> None:
+    contents = llm.gemini_contents([
+        {"role": "user", "content": "10 m?"},
+        {"role": "assistant", "content": "", "toolCalls": [
+            {"name": "select_buildings_by_height", "arguments": {"minHeightM": 10},
+             "thoughtSignature": b"opaque"}]},
+        {"role": "tool", "name": "select_buildings_by_height", "content": '{"matchCount": 42}'},
+    ])
+
+    assert contents[1]["parts"][0]["thought_signature"] == b"opaque"

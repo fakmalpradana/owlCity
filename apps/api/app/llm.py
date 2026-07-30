@@ -194,7 +194,14 @@ def gemini_contents(history: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
         if entry.get("content"):
             parts.append({"text": entry["content"]})
         for call in entry.get("toolCalls") or []:
-            parts.append({"function_call": {"name": call["name"], "args": call["arguments"]}})
+            part: dict[str, Any] = {
+                "function_call": {"name": call["name"], "args": call["arguments"]},
+            }
+            # Gemini rejects a replayed function call whose thought signature is
+            # missing, so echo back exactly what it gave us.
+            if call.get("thoughtSignature") is not None:
+                part["thought_signature"] = call["thoughtSignature"]
+            parts.append(part)
         if parts:
             contents.append({"role": "user" if entry["role"] == "user" else "model",
                              "parts": parts})
@@ -234,7 +241,8 @@ async def gemini_chat(
                 for part in (candidate.content.parts if candidate.content else []) or []:
                     if part.function_call is not None:
                         calls.append({"name": part.function_call.name or "",
-                                      "arguments": dict(part.function_call.args or {})})
+                                      "arguments": dict(part.function_call.args or {}),
+                                      "thoughtSignature": part.thought_signature})
                     elif part.text:
                         yield {"type": "delta", "text": part.text}
     except Exception as error:  # google-genai raises provider-specific errors
