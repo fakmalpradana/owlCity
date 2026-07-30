@@ -1,0 +1,15 @@
+data/
+*.pdf
+.DS_Store
+.env
+.env.*
+!.env.example
+storage/
+*.log
+__pycache__/
+.pytest_cache/
+.venv/
+*.egg-info/
+node_modules/
+.next/
+.pnpm-store/
