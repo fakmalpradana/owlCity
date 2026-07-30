@@ -120,6 +120,28 @@ menyorot id tersebut di viewer. Contoh yang sudah diuji:
 Batas baris untuk daftar di chat adalah 25, sedangkan penyorotan di viewer
 memakai seluruh hasil yang cocok.
 
+### Kalau model hanya menjelaskan tool, bukan memanggilnya
+
+qwen2.5:3b kadang menulis "saya akan memakai `select_buildings_by_height`
+dengan `{minHeightM: 10}`" sebagai teks biasa, tanpa benar-benar memanggil tool.
+Ini sifat model kecil, bukan bug ambang tinggi: prompt yang sama bisa berhasil
+sekali lalu gagal berikutnya.
+
+Dua penanganan yang sudah dipasang:
+
+1. `temperature = 0` untuk kedua provider, supaya perilaku lebih deterministik.
+2. Satu putaran repair: bila jawaban tidak berisi tool call tetapi menyebut nama
+   tool, server meminta ulang satu kali dengan instruksi memanggil tool. UI
+   menampilkan catatan "Model menjelaskan tool alih-alih memanggilnya", jadi
+   kejadian ini terlihat, tidak disembunyikan. Repair dibatasi satu kali per
+   giliran.
+
+Bila masih rewel saat demo, ganti ke model yang lebih kuat tanpa ubah kode:
+
+```dotenv
+OLLAMA_MODEL=qwen2.5:7b
+```
+
 ## Mengaktifkan Gemini
 
 Isi sendiri di `.env.demo` (file ini diabaikan Git, jangan kirim key lewat chat):
@@ -165,7 +187,7 @@ Jangan berpura-pura jalur lokal masih hidup.
 PYTHONPATH=apps/api:apps/worker python3 -m pytest tests/foundation apps/api/tests apps/worker/tests -q
 ```
 
-Hasil teramati: **144 passed, 11 skipped**. Sebelas skip adalah pemeriksaan
+Hasil teramati: **147 passed, 11 skipped**. Sebelas skip adalah pemeriksaan
 PostGIS/grant yang memerlukan `MIGRATION_DATABASE_URL` di environment pytest.
 
 ```bash

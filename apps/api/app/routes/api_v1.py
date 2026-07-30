@@ -99,6 +99,11 @@ async def read_providers(request: Request) -> dict[str, Any]:
     }
 
 
+def narrates_a_tool(text: str) -> bool:
+    """True when the model wrote about a tool instead of calling it."""
+    return any(name in text for name in tools.SCHEMAS)
+
+
 def sse(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
@@ -138,6 +143,7 @@ async def turn_events(request: Request, body: ChatRequest) -> AsyncIterator[str]
         {"role": message.role, "content": message.content} for message in body.messages
     ]
     yield sse("start", {"provider": body.provider, "model": model})
+    repaired = False
     try:
         async with httpx.AsyncClient() as client:
             for round_index in range(MAX_TOOL_ROUNDS):
@@ -151,6 +157,16 @@ async def turn_events(request: Request, body: ChatRequest) -> AsyncIterator[str]
                     else:
                         calls = frame["toolCalls"]
                 if not calls:
+                    narration = "".join(answer)
+                    if not repaired and narrates_a_tool(narration):
+                        # Small models sometimes describe the call instead of making
+                        # it. Ask once, visibly, rather than passing the narration
+                        # off as a real answer.
+                        repaired = True
+                        history.append({"role": "assistant", "content": narration})
+                        history.append({"role": "user", "content": llm.REPAIR_PROMPT})
+                        yield sse("repair", {"reason": "tool_described_not_called"})
+                        continue
                     yield sse("done", {"round": round_index, "toolCalls": 0})
                     return
                 history.append({"role": "assistant", "content": "".join(answer),

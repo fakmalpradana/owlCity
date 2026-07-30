@@ -95,6 +95,7 @@ const TEXT = {
     send: "Kirim", placeholder: "Tanya tentang dataset CityGML…",
     you: "Anda", assistant: "Copilot", toolCall: "Memanggil tool", toolResult: "Hasil tool",
     thinking: "Menyusun jawaban…", noProvider: "Provider tidak tersedia", noAnswer: "Model tidak mengembalikan jawaban akhir.",
+    repairing: "Model menjelaskan tool alih-alih memanggilnya. Meminta ulang agar tool benar-benar dijalankan.",
     viewerEmpty: "Dataset ini belum punya footprint dan tinggi turunan, jadi belum bisa ditampilkan 3D.",
     viewerLoaded: (n) => `${n} bangunan diekstrusi dari footprint CityGML. Drag = orbit, scroll = zoom, klik = pilih.`,
     viewerHighlight: (n) => `${n} bangunan disorot dari hasil tool.`,
@@ -109,6 +110,7 @@ const TEXT = {
     send: "Send", placeholder: "Ask about the CityGML dataset…",
     you: "You", assistant: "Copilot", toolCall: "Calling tool", toolResult: "Tool result",
     thinking: "Composing answer…", noProvider: "Provider unavailable", noAnswer: "The model returned no final answer.",
+    repairing: "The model described the tool instead of calling it. Asking again so the tool actually runs.",
     viewerEmpty: "This dataset has no derived footprints or heights yet, so there is nothing to show in 3D.",
     viewerLoaded: (n) => `${n} buildings extruded from CityGML footprints. Drag to orbit, scroll to zoom, click to select.`,
     viewerHighlight: (n) => `${n} buildings highlighted from the tool result.`,
@@ -289,6 +291,9 @@ async function send() {
           if (viewer && Array.isArray(payload.result?.highlightedBuildingIds)) {
             setViewerNote("viewerHighlight", viewer.highlight(payload.result.highlightedBuildingIds));
           }
+        } else if (event === "repair") {
+          endRound();
+          note(t("repairing"), undefined, false);
         } else if (event === "error") {
           note(payload.detail, undefined, true);
         }

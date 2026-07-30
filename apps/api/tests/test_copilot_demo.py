@@ -132,3 +132,64 @@ async def test_turn_events_reports_unavailable_provider(monkeypatch: pytest.Monk
 
     assert [name for name, _ in events] == ["start", "error"]
     assert events[1][1]["detail"] == "Gemini belum aktif"
+
+
+@pytest.mark.anyio
+async def test_turn_events_repair_once_when_the_tool_is_only_described(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rounds = iter([
+        [{"type": "delta",
+          "text": "Saya akan memakai select_buildings_by_height dengan minHeightM 10."}],
+        [{"type": "toolCalls", "toolCalls": [
+            {"name": "select_buildings_by_height", "arguments": {"datasetId": "abc",
+                                                                 "minHeightM": 10}}]}],
+        [{"type": "delta", "text": "Ada 42 bangunan di atas 10 meter."}],
+    ])
+
+    def fake_stream(provider: str, settings: Any, history: list[dict[str, Any]],
+                    client: Any, dataset_id: str | None = None):
+        async def generate():
+            for frame in next(rounds):
+                yield frame
+        return generate()
+
+    monkeypatch.setattr(api_v1, "provider_stream", fake_stream)
+    monkeypatch.setattr(api_v1, "engine_tool", lambda engine, call: {"matchCount": 42})
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        copilot_config=SimpleNamespace(ollama_model="qwen2.5:3b", gemini_model=""),
+        reader_db_engine=object(),
+    )))
+    body = api_v1.ChatRequest(provider="ollama", messages=[{"role": "user", "content": "10 m?"}])
+
+    events = events_of("".join([chunk async for chunk in api_v1.turn_events(request, body)]))
+
+    assert [name for name, _ in events] == [
+        "start", "delta", "repair", "toolCall", "toolResult", "delta", "done",
+    ]
+    assert events[2][1] == {"reason": "tool_described_not_called"}
+
+
+@pytest.mark.anyio
+async def test_turn_events_repair_only_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_stream(provider: str, settings: Any, history: list[dict[str, Any]],
+                    client: Any, dataset_id: str | None = None):
+        async def generate():
+            yield {"type": "delta", "text": "select_buildings_by_height sepertinya cocok."}
+        return generate()
+
+    monkeypatch.setattr(api_v1, "provider_stream", fake_stream)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        copilot_config=SimpleNamespace(ollama_model="qwen2.5:3b", gemini_model=""),
+        reader_db_engine=object(),
+    )))
+    body = api_v1.ChatRequest(provider="ollama", messages=[{"role": "user", "content": "10 m?"}])
+
+    events = events_of("".join([chunk async for chunk in api_v1.turn_events(request, body)]))
+
+    assert [name for name, _ in events] == ["start", "delta", "repair", "delta", "done"]
+
+
+def test_narrates_a_tool_ignores_ordinary_answers() -> None:
+    assert api_v1.narrates_a_tool("Saya akan memanggil select_buildings_by_height.")
+    assert not api_v1.narrates_a_tool("Ada 42 bangunan di atas 10 meter.")

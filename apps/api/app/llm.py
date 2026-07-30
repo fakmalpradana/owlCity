@@ -47,6 +47,13 @@ def system_prompt(dataset_id: str | None) -> str:
     return f"{SYSTEM_PROMPT}\nDataset aktif yang harus dipakai: datasetId={dataset_id}\n"
 
 
+REPAIR_PROMPT = (
+    "Anda baru saja menjelaskan tool alih-alih memanggilnya. Jangan menjelaskan "
+    "langkah. Panggil tool yang tepat sekarang dengan argumen JSON, lalu jawab "
+    "hanya dari hasil tool itu."
+)
+
+
 class ProviderUnavailable(Exception):
     """The requested provider cannot serve the request; never fall back silently."""
 
@@ -144,7 +151,7 @@ async def ollama_chat(
         "messages": ollama_messages(history, dataset_id),
         "tools": ollama_tools(specifications),
         "stream": True,
-        "options": {"temperature": 0.2},
+        "options": {"temperature": 0},
     }
     calls: list[dict[str, Any]] = []
     try:
@@ -207,7 +214,7 @@ async def gemini_chat(
     client = genai.Client(api_key=api_key)
     config = types.GenerateContentConfig(
         system_instruction=system_prompt(dataset_id),
-        temperature=0.2,
+        temperature=0,
         tools=[types.Tool(function_declarations=[
             types.FunctionDeclaration(
                 name=spec["name"],
