@@ -1,9 +1,13 @@
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from pathlib import Path
 from uuid import UUID, uuid4
 
+import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from redis import Redis
 from sqlalchemy.engine import Engine
 from starlette.middleware.base import RequestResponseEndpoint
@@ -14,14 +18,45 @@ from app.db import (
     create_reader_engine_from_settings,
 )
 from app.health_contracts import (
+    HealthComponent,
     HealthProbeCoordinator,
     HealthProbeRegistry,
     default_health_probes,
 )
+from app.llm import CopilotConfig, ollama_status
+from app.routes.api_v1 import router as api_v1_router
 from app.routes.health import router as health_router
 from app.settings import Settings
 
 EngineFactory = Callable[[Settings], Engine]
+
+
+def make_llm_probe(settings: Settings) -> Callable[[], Awaitable[HealthComponent]]:
+    """Report the configured default provider without contacting Gemini."""
+
+    async def probe() -> HealthComponent:
+        if settings.llm_default_provider == "gemini":
+            ready = bool(settings.gemini_enabled and settings.gemini_api_key
+                         and settings.gemini_model)
+            return HealthComponent(
+                service="llm",
+                status="ok" if ready else "degraded",
+                detail=(f"Gemini siap dengan model {settings.gemini_model}" if ready
+                        else "Gemini belum dikonfigurasi di .env"),
+                checked_at=datetime.now(UTC),
+                metadata={"provider": "gemini"},
+            )
+        async with httpx.AsyncClient() as client:
+            status = await ollama_status(settings.ollama_base_url, settings.ollama_model, client)
+        return HealthComponent(
+            service="llm",
+            status="ok" if status.available else "degraded",
+            detail=status.detail,
+            checked_at=datetime.now(UTC),
+            metadata={"provider": "ollama", "model": status.model},
+        )
+
+    return probe
 
 
 def create_app(
@@ -96,5 +131,13 @@ def create_app(
         response.headers["X-Correlation-ID"] = correlation_id
         return response
 
+    app.state.copilot_config = CopilotConfig.from_settings(runtime_settings)
+    if probes is None:
+        health_probes.register_llm_probe(make_llm_probe(runtime_settings))
     app.include_router(health_router)
+    app.include_router(api_v1_router)
+    # Mounted under /ui, not "/", so later route registration is never shadowed.
+    static_root = Path(__file__).parent / "static"
+    if static_root.is_dir():
+        app.mount("/ui", StaticFiles(directory=static_root, html=True), name="ui")
     return app

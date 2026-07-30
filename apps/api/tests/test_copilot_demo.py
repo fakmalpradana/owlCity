@@ -1,0 +1,102 @@
+"""Checks for the demo Copilot: tool guarding and deterministic SSE order."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from app import llm, tools
+from app.routes import api_v1
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+def test_execute_rejects_unknown_tool() -> None:
+    with pytest.raises(tools.ToolError, match="tidak tersedia"):
+        tools.execute(SimpleNamespace(), "drop_tables", {})
+
+
+def test_execute_rejects_unknown_argument() -> None:
+    with pytest.raises(tools.ToolError, match="tidak dikenal"):
+        tools.execute(SimpleNamespace(), "get_dataset_summary", {"datasetId": "x", "sql": "1"})
+
+
+def test_dataset_uuid_rejects_non_uuid() -> None:
+    with pytest.raises(tools.ToolError, match="bukan UUID"):
+        tools.dataset_uuid({"datasetId": "'; DROP TABLE app.dataset; --"})
+
+
+def test_specifications_expose_only_read_only_tools() -> None:
+    assert [spec["name"] for spec in tools.specifications()] == [
+        "get_dataset_summary",
+        "search_buildings",
+        "get_building_details",
+    ]
+
+
+def test_system_prompt_is_indonesian_and_forbids_invention() -> None:
+    assert "Bahasa Indonesia" in llm.SYSTEM_PROMPT
+    assert "Jangan pernah mengarang" in llm.SYSTEM_PROMPT
+
+
+def events_of(payload: str) -> list[tuple[str, dict[str, Any]]]:
+    parsed = []
+    for block in payload.split("\n\n"):
+        if not block.strip():
+            continue
+        name = block.split("event: ", 1)[1].split("\n", 1)[0]
+        parsed.append((name, json.loads(block.split("data: ", 1)[1])))
+    return parsed
+
+
+@pytest.mark.anyio
+async def test_turn_events_run_tool_then_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    rounds = iter([
+        [{"type": "toolCalls", "toolCalls": [
+            {"name": "get_dataset_summary", "arguments": {"datasetId": "abc"}}]}],
+        [{"type": "delta", "text": "Dataset berisi 3 objek."}],
+    ])
+
+    def fake_stream(provider: str, settings: Any, history: list[dict[str, Any]], client: Any):
+        async def generate():
+            for frame in next(rounds):
+                yield frame
+        return generate()
+
+    monkeypatch.setattr(api_v1, "provider_stream", fake_stream)
+    monkeypatch.setattr(api_v1, "engine_tool",
+                        lambda engine, call: {"objectCount": 3})
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        copilot_config=SimpleNamespace(ollama_model="qwen2.5:3b", gemini_model=""),
+        reader_db_engine=object(),
+    )))
+    body = api_v1.ChatRequest(provider="ollama", messages=[{"role": "user", "content": "berapa?"}])
+
+    events = events_of("".join([chunk async for chunk in api_v1.turn_events(request, body)]))
+
+    assert [name for name, _ in events] == ["start", "toolCall", "toolResult", "delta", "done"]
+    assert events[0][1] == {"provider": "ollama", "model": "qwen2.5:3b"}
+    assert events[2][1]["result"] == {"objectCount": 3}
+
+
+@pytest.mark.anyio
+async def test_turn_events_reports_unavailable_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_stream(provider: str, settings: Any, history: list[dict[str, Any]], client: Any):
+        raise llm.ProviderUnavailable("Gemini belum aktif")
+
+    monkeypatch.setattr(api_v1, "provider_stream", fake_stream)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        copilot_config=SimpleNamespace(ollama_model="", gemini_model="gemini-2.5-flash"),
+        reader_db_engine=object(),
+    )))
+    body = api_v1.ChatRequest(provider="gemini", messages=[{"role": "user", "content": "hai"}])
+
+    events = events_of("".join([chunk async for chunk in api_v1.turn_events(request, body)]))
+
+    assert [name for name, _ in events] == ["start", "error"]
+    assert events[1][1]["detail"] == "Gemini belum aktif"

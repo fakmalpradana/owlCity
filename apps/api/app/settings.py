@@ -37,6 +37,17 @@ class Settings(BaseSettings):
     ollama_base_url: str
     ollama_model: str
     worker_heartbeat_ttl_s: int
+    llm_default_provider: str = "ollama"
+    gemini_enabled: bool = False
+    gemini_model: str = ""
+    gemini_api_key: str = ""
+
+    @field_validator("llm_default_provider")
+    @classmethod
+    def default_provider_is_known(cls, value: str) -> str:
+        if value not in {"ollama", "gemini"}:
+            raise ValueError("LLM_DEFAULT_PROVIDER must be 'ollama' or 'gemini'")
+        return value
 
     @field_validator("storage_root", mode="before")
     @classmethod

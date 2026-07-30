@@ -1,0 +1,173 @@
+"""Demo API surface: dataset reads and the dual-provider Copilot stream."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from typing import Any, Literal
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.engine import Connection
+from sqlalchemy.exc import SQLAlchemyError
+
+from app import llm, tools
+from app.db import get_reader_connection
+
+router = APIRouter(prefix="/api/v1", tags=["demo"])
+MAX_TOOL_ROUNDS = 3
+
+
+class ChatMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class ChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: Literal["ollama", "gemini"]
+    dataset_id: str | None = Field(default=None, alias="datasetId")
+    messages: list[ChatMessage] = Field(min_length=1, max_length=40)
+
+
+def config_of(request: Request) -> llm.CopilotConfig:
+    return request.app.state.copilot_config
+
+
+@router.get("/datasets")
+def read_datasets(connection: Connection = Depends(get_reader_connection)) -> dict[str, Any]:
+    return {"datasets": tools.list_datasets(connection)}
+
+
+@router.get("/datasets/{dataset_id}/summary")
+def read_dataset_summary(
+    dataset_id: str, connection: Connection = Depends(get_reader_connection)
+) -> dict[str, Any]:
+    try:
+        return tools.get_dataset_summary(connection, {"datasetId": dataset_id})
+    except tools.ToolError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from None
+
+
+@router.get("/datasets/{dataset_id}/objects/{gml_id}")
+def read_object_details(
+    dataset_id: str, gml_id: str, connection: Connection = Depends(get_reader_connection)
+) -> dict[str, Any]:
+    try:
+        return tools.get_building_details(connection, {"datasetId": dataset_id, "gmlId": gml_id})
+    except tools.ToolError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from None
+
+
+@router.get("/copilot/providers")
+async def read_providers(request: Request) -> dict[str, Any]:
+    settings = config_of(request)
+    async with httpx.AsyncClient() as client:
+        ollama = await llm.ollama_status(settings.ollama_base_url, settings.ollama_model, client)
+    if not settings.gemini_enabled:
+        gemini = llm.ProviderStatus("gemini", False, settings.gemini_model,
+                                    "Gemini dimatikan (GEMINI_ENABLED=false)")
+    elif not settings.gemini_api_key or not settings.gemini_model:
+        gemini = llm.ProviderStatus("gemini", False, settings.gemini_model,
+                                    "GEMINI_API_KEY atau GEMINI_MODEL belum diisi di .env")
+    else:
+        gemini = llm.ProviderStatus("gemini", True, settings.gemini_model,
+                                    f"Gemini siap dengan model {settings.gemini_model}")
+    return {
+        "defaultProvider": settings.llm_default_provider,
+        "providers": [
+            {"provider": status.provider, "available": status.available,
+             "model": status.model, "detail": status.detail}
+            for status in (ollama, gemini)
+        ],
+    }
+
+
+def sse(event: str, payload: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def run_tool(engine: Any, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Execute one tool on the reader role. Errors become model-visible text."""
+    try:
+        with engine.connect() as connection:
+            return tools.execute(connection, name, arguments)
+    except tools.ToolError as error:
+        return {"error": str(error)}
+    except SQLAlchemyError:
+        return {"error": "Database tidak tersedia untuk menjalankan tool ini"}
+
+
+def provider_stream(
+    provider: str, settings: Any, history: list[dict[str, Any]], client: httpx.AsyncClient
+) -> AsyncIterator[dict[str, Any]]:
+    specifications = tools.specifications()
+    if provider == "ollama":
+        return llm.ollama_chat(settings.ollama_base_url, settings.ollama_model,
+                               history, specifications, client)
+    if not settings.gemini_enabled or not settings.gemini_api_key or not settings.gemini_model:
+        raise llm.ProviderUnavailable(
+            "Gemini belum aktif; isi GEMINI_ENABLED, GEMINI_MODEL, dan GEMINI_API_KEY di .env"
+        )
+    return llm.gemini_chat(settings.gemini_api_key, settings.gemini_model,
+                           history, specifications)
+
+
+async def turn_events(request: Request, body: ChatRequest) -> AsyncIterator[str]:
+    settings = config_of(request)
+    engine = request.app.state.reader_db_engine
+    model = settings.ollama_model if body.provider == "ollama" else settings.gemini_model
+    history: list[dict[str, Any]] = [
+        {"role": message.role, "content": message.content} for message in body.messages
+    ]
+    if body.dataset_id:
+        history.insert(
+            len(history) - 1,
+            {"role": "user",
+             "content": f"Dataset aktif yang harus dipakai: datasetId={body.dataset_id}"},
+        )
+    yield sse("start", {"provider": body.provider, "model": model})
+    try:
+        async with httpx.AsyncClient() as client:
+            for round_index in range(MAX_TOOL_ROUNDS):
+                answer: list[str] = []
+                calls: list[dict[str, Any]] = []
+                async for frame in provider_stream(body.provider, settings, history, client):
+                    if frame["type"] == "delta":
+                        answer.append(frame["text"])
+                        yield sse("delta", {"text": frame["text"]})
+                    else:
+                        calls = frame["toolCalls"]
+                if not calls:
+                    yield sse("done", {"round": round_index, "toolCalls": 0})
+                    return
+                history.append({"role": "assistant", "content": "".join(answer),
+                                "toolCalls": calls})
+                for call in calls:
+                    yield sse("toolCall", {"name": call["name"], "arguments": call["arguments"]})
+                    result = await run_in_threadpool(engine_tool, engine, call)
+                    yield sse("toolResult", {"name": call["name"], "result": result})
+                    history.append({"role": "tool", "name": call["name"],
+                                    "content": json.dumps(result, ensure_ascii=False)})
+            yield sse("error", {"detail": f"Batas {MAX_TOOL_ROUNDS} putaran tool tercapai"})
+    except llm.ProviderUnavailable as error:
+        yield sse("error", {"detail": str(error)})
+
+
+def engine_tool(engine: Any, call: dict[str, Any]) -> dict[str, Any]:
+    return run_tool(engine, call["name"], call.get("arguments") or {})
+
+
+@router.post("/copilot/chat")
+async def copilot_chat(request: Request, body: ChatRequest) -> StreamingResponse:
+    return StreamingResponse(
+        turn_events(request, body),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
