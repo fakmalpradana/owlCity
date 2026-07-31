@@ -13,6 +13,13 @@ OLLAMA_BIN="${OLLAMA_BIN:-/Applications/Ollama.app/Contents/Resources/ollama}"
 
 echo "==> database and redis"
 docker compose up -d db redis
+# A container that survives a Docker restart can come back without its published
+# port, and then the API cannot reach a database that looks healthy. Recreate it
+# rather than letting the demo fail with an empty dataset list.
+if ! docker compose port db 5432 >/dev/null 2>&1; then
+  echo "    db has no host port; recreating (data lives in the named volume)"
+  docker compose up -d --force-recreate db
+fi
 until docker compose exec -T db pg_isready -U postgres -d "${POSTGRES_DB:-citydb}" >/dev/null 2>&1; do
   sleep 1
 done
