@@ -57,9 +57,11 @@ tersorot:
 - **Dua provider LLM**, dipilih eksplisit, tanpa fallback diam-diam:
   Qwen lokal (`qwen2.5:7b` via Ollama) dan Gemini (`gemini-flash-latest`).
   Status tiap provider terlihat di UI.
-- **Empat tool read-only**: `get_dataset_summary`, `search_buildings`,
-  `get_building_details`, `select_buildings_by_height`. `search_buildings` bisa
-  menyaring berdasarkan atribut CityGML dan ikut menyorot hasilnya di viewer;
+- **Enam tool read-only**: `get_dataset_summary`, `search_buildings`,
+  `get_building_details`, `select_buildings_by_height`, `select_buildings_near`
+  (radius dalam meter, diukur antar outline footprint), dan
+  `get_building_statistics` (tinggi dan luas agregat, plus satu atribut numerik).
+  `search_buildings` bisa menyaring berdasarkan atribut CityGML dan ikut menyorot hasilnya di viewer;
   nama atribut yang tersedia diumumkan lewat `attributeVocabulary` pada
   `get_dataset_summary`, supaya model tidak menebak nama field.
 - **Impor lewat `citydb-tool` resmi** (1.3.2): fitur dan geometrinya masuk ke
@@ -213,6 +215,10 @@ curl -s http://127.0.0.1:8010/api/v1/copilot/providers
 | "Bangunan mana yang di bawah 3 meter?" | `select_buildings_by_height` |
 | "Pilih bangunan tertinggi" | `select_buildings_by_height` (`extreme`) |
 | "Pilih 3 bangunan tertinggi" | `select_buildings_by_height` (`extreme`, `count`) |
+| "Bangunan apa saja dalam radius 40 m dari bangunan tertinggi?" | `select_buildings_by_height` lalu `select_buildings_near` |
+| "Berapa rata-rata tinggi bangunan?" | `get_building_statistics` |
+| "Berapa total luas footprint?" | `get_building_statistics` |
+| "Berapa rata-rata tahun dibangun?" | `get_building_statistics` (`attributeName`) |
 | "Cari objek yang namanya mengandung Tangga" | `search_buildings` |
 | "Pilih kos yang berstatus sewa dan dibangun setelah 2020" | `get_dataset_summary` lalu `search_buildings` |
 | "Detail objek dengan gml_id X" | `get_building_details` |

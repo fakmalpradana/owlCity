@@ -108,6 +108,9 @@ SELECT r.base,
        r.member_ids,
        r.roof_top, r.ground_low, r.any_top, r.any_low,
        m.measured_height,
+       -- The storage CRS is metric, so this is square metres with no conversion.
+       ST_Area(CASE WHEN r.ground_footprint IS NULL OR ST_IsEmpty(r.ground_footprint)
+                    THEN r.fallback_footprint ELSE r.ground_footprint END) AS footprint_area,
        CASE WHEN r.ground_footprint IS NULL OR ST_IsEmpty(r.ground_footprint)
             THEN r.fallback_footprint ELSE r.ground_footprint END AS footprint
   FROM reduced r
@@ -178,6 +181,8 @@ def main() -> int:
                 "heightSource": "max(z RoofSurface) - min(z GroundSurface) "
                                 "dari citydb.geometry_data",
                 "measuredHeightM": float(measured) if measured is not None else None,
+                "footprintAreaM2": round(float(row["footprint_area"]), 2)
+                if row["footprint_area"] is not None else None,
                 "footprintCrs": dataset["storage_crs"],
                 "footprintRing": ring,
                 # A roof below its own ground plane is a defect in the source, not
@@ -233,11 +238,14 @@ def main() -> int:
         if profiles:
             connection.execute(
                 text("""INSERT INTO app.building_profile (dataset_id, object_id, dataset_revision,
-                        profile, provenance, generator_version, bounding_box)
+                        profile, provenance, generator_version, bounding_box, footprint)
                         VALUES (:dataset_id, :object_id, :dataset_revision,
                         CAST(:profile AS jsonb), CAST(:provenance AS jsonb), :generator_version,
                         ST_Transform(ST_Force3D(ST_Envelope(CAST(:footprint AS geometry))),
-                                     4326))"""),
+                                     4326),
+                        -- The outline itself, for distance between buildings
+                        -- rather than between their boxes.
+                        ST_Multi(ST_Transform(ST_Force2D(CAST(:footprint AS geometry)), 4326)))"""),
                 profiles)
         if logicals:
             connection.execute(
@@ -253,7 +261,9 @@ def main() -> int:
                         VALUES (:dataset_id, :logical_id, :cityobject_id, :member_order)"""),
                 members)
 
-    heights = [json.loads(item["profile"])["heightM"] for item in profiles]
+    parsed = [json.loads(item["profile"]) for item in profiles]
+    heights = [item["heightM"] for item in parsed]
+    areas = [item["footprintAreaM2"] for item in parsed if item["footprintAreaM2"] is not None]
     print(json.dumps({
         "datasetId": str(dataset_id),
         "buildingsDerived": len(profiles),
@@ -261,6 +271,7 @@ def main() -> int:
         "skipped": skipped,
         "suspectHeights": sum(1 for height in heights if height <= 0),
         "measuredHeightDisagreements": disagreements,
+        "totalFootprintAreaM2": round(sum(areas), 2) if areas else None,
         "minHeightM": min(heights) if heights else None,
         "maxHeightM": max(heights) if heights else None,
     }, indent=2))

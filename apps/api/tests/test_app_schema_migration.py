@@ -314,6 +314,8 @@ EXPECTED_INDEXES = {
     "ON app.visual_cache (dataset_id) WHERE status = 'ready'",
     "CREATE INDEX ix_building_profile_bounding_box "
     "ON app.building_profile USING gist (bounding_box)",
+    "CREATE INDEX ix_building_profile_footprint "
+    "ON app.building_profile USING gist (footprint)",
 }
 
 EXPECTED_GRANTS = {

@@ -48,6 +48,28 @@ DESCRIPTIONS = {
         "'bangunan terpendek', 'yang paling rendah' -> {extreme: 'shortest'}. "
         "'5 bangunan tertinggi' -> {extreme: 'tallest', count: 5}."
     ),
+    "select_buildings_near": (
+        "Pilih bangunan yang berada dalam radius tertentu dari satu bangunan acuan, "
+        "urut dari yang terdekat, dan sorot hasilnya di viewer 3D. Pakai ini untuk "
+        "'bangunan di dekat X', 'apa saja dalam radius 50 meter dari X', atau "
+        "'tetangga bangunan X'. ofBuildingId diisi buildingId dari hasil tool "
+        "sebelumnya; kalau pengguna hanya menyebut nama, cari dulu dengan "
+        "search_buildings atau select_buildings_by_height. Jarak diukur dalam meter "
+        "antar bounding box footprint, bukan antar titik pusat."
+    ),
+    "get_building_statistics": (
+        "Ambil statistik agregat bangunan pada satu dataset: jumlah, tinggi "
+        "(minimum, maksimum, rata-rata, median), dan luas footprint (total, "
+        "rata-rata, maksimum) dalam meter persegi. Pakai ini untuk 'berapa "
+        "rata-rata tinggi bangunan', 'total luas footprint', atau 'sebaran tinggi'. "
+        "Tinggi dan luas SELALU ikut tanpa argumen tambahan: untuk 'rata-rata tinggi "
+        "bangunan' atau 'total luas footprint', panggil tanpa attributeName. "
+        "attributeName HANYA untuk atribut generik CityGML dari attributeVocabulary, "
+        "misalnya 'berapa rata-rata tahun dibangun' -> {attributeName: 'tahunDibuat'}. "
+        "JANGAN mengisi attributeName dengan 'tinggi', 'height', 'luas', atau nama "
+        "yang tidak ada di attributeVocabulary. "
+        "JANGAN menghitung sendiri dari daftar bangunan; pakai tool ini."
+    ),
 }
 SCHEMAS: dict[str, dict[str, Any]] = {
     "get_dataset_summary": {
@@ -147,6 +169,37 @@ SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["datasetId"],
         "additionalProperties": False,
     },
+    "select_buildings_near": {
+        "type": "object",
+        "properties": {
+            "datasetId": {"type": "string", "description": "UUID dataset"},
+            "ofBuildingId": {
+                "type": "string",
+                "description": "buildingId bangunan acuan, persis seperti yang dikembalikan "
+                               "tool lain (boleh dengan atau tanpa awalan 'logical:').",
+            },
+            "radiusM": {
+                "type": "number",
+                "description": "Jarak maksimum dalam meter dari bangunan acuan. "
+                               "'dalam radius 50 meter' -> 50.",
+            },
+        },
+        "required": ["datasetId", "ofBuildingId", "radiusM"],
+        "additionalProperties": False,
+    },
+    "get_building_statistics": {
+        "type": "object",
+        "properties": {
+            "datasetId": {"type": "string", "description": "UUID dataset"},
+            "attributeName": {
+                "type": "string",
+                "description": "Opsional. Nama atribut numerik CityGML yang ingin "
+                               "diringkas, persis seperti di attributeVocabulary.",
+            },
+        },
+        "required": ["datasetId"],
+        "additionalProperties": False,
+    },
 }
 # Two writers, two row families in app.building_profile: the indexer owns the
 # attribute rows, the deriver owns the height rows. Both lists keep the
@@ -155,6 +208,17 @@ HEIGHT_GENERATORS = ["owlcity-citydb-derive/0.2.0", "owlcity-height-deriver/0.1.
 LOADER_GENERATORS = ["owlcity-citydb-indexer/0.2.0", "owlcity-citygml-loader/0.1.0"]
 # Above this, listing every value costs more than it tells the model.
 EXTREMES = {"tallest", "shortest"}
+# A radius wider than this is a whole-dataset query wearing a disguise.
+MAX_RADIUS_M = 5000.0
+# Height and area are always in the aggregate result, so naming one of them as
+# "the attribute" is redundant rather than wrong. Small models say "tinggi"
+# because the question does; refusing that costs the user an answer we already
+# computed, so the argument is dropped and the drop is reported.
+REDUNDANT_ATTRIBUTES = {
+    "tinggi", "tinggibangunan", "ketinggian", "height", "heightm", "buildingheight",
+    "luas", "luasbangunan", "luasfootprint", "area", "footprint", "footprintarea",
+    "footprintaream2",
+}
 # Above this, listing every value costs more than it tells the model.
 MAX_VOCABULARY_VALUES = 12
 NUMERIC_TEXT = r"^-?[0-9]+(\.[0-9]+)?$"
@@ -607,11 +671,178 @@ def building_footprints(connection: Connection, dataset_id: UUID) -> dict[str, A
     }
 
 
+# Distance is measured between the footprint outlines on the WGS84 spheroid, so
+# it is metres whatever CRS the dataset is stored in, and adjacent buildings
+# report the gap between their walls rather than between their bounding boxes.
+# Bounding boxes were tried first and were useless: on a dense complex the boxes
+# overlap, and two thirds of the dataset came back at "zero metres away".
+NEARBY = text("""
+WITH reference AS (
+    SELECT object_id, footprint, profile->>'logicalName' AS logical_name
+      FROM app.building_profile
+     WHERE dataset_id = :dataset_id AND generator_version = ANY(:generators)
+       AND object_id IN (:reference, 'logical:' || :reference)
+     LIMIT 1
+)
+SELECT p.object_id,
+       p.profile->>'logicalName' AS logical_name,
+       (p.profile->>'heightM')::double precision AS height_m,
+       ST_Distance(p.footprint::geography, r.footprint::geography) AS distance_m,
+       r.object_id AS reference_id,
+       r.logical_name AS reference_name
+  FROM app.building_profile p, reference r
+ WHERE p.dataset_id = :dataset_id AND p.generator_version = ANY(:generators)
+   AND p.object_id <> r.object_id
+   AND p.footprint IS NOT NULL
+   AND ST_DWithin(p.footprint::geography, r.footprint::geography, :radius)
+ ORDER BY distance_m
+""")
+
+
+def select_buildings_near(connection: Connection, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Select the derived buildings within a radius of one reference building."""
+    dataset_id = dataset_uuid(arguments)
+    reference = str(arguments.get("ofBuildingId") or "").strip()
+    if not reference:
+        raise ToolError("Sebutkan ofBuildingId, yaitu buildingId bangunan acuan")
+    radius = optional_number(arguments, "radiusM")
+    if radius is None:
+        raise ToolError("Sebutkan radiusM dalam meter")
+    if radius <= 0:
+        raise ToolError(f"radiusM harus lebih besar dari nol, bukan {radius}")
+    if radius > MAX_RADIUS_M:
+        raise ToolError(f"radiusM maksimal {MAX_RADIUS_M} meter, bukan {radius}")
+    require_dataset(connection, dataset_id)
+    # The reference is looked up separately so an unknown id is reported as
+    # such, instead of quietly coming back as "no neighbours".
+    known = connection.execute(
+        text("""SELECT count(*) FROM app.building_profile
+                WHERE dataset_id = :dataset_id AND generator_version = ANY(:generators)
+                  AND object_id IN (:reference, 'logical:' || :reference)
+                  AND footprint IS NOT NULL"""),
+        {"dataset_id": dataset_id, "generators": HEIGHT_GENERATORS, "reference": reference},
+    ).scalar_one()
+    if known == 0:
+        raise ToolError(
+            f"Bangunan '{reference}' tidak ada di dataset ini; cari dulu id-nya "
+            "dengan search_buildings atau select_buildings_by_height"
+        )
+    rows = connection.execute(
+        NEARBY,
+        {"dataset_id": dataset_id, "generators": HEIGHT_GENERATORS,
+         "reference": reference, "radius": radius},
+    ).mappings().all()
+    neighbours = [
+        {"buildingId": row["object_id"], "logicalName": row["logical_name"],
+         "heightM": round(row["height_m"], 2) if row["height_m"] is not None else None,
+         "distanceM": round(row["distance_m"], 2)}
+        for row in rows
+    ]
+    return {
+        "datasetId": str(dataset_id),
+        "reference": {"buildingId": rows[0]["reference_id"] if rows else reference,
+                      "logicalName": rows[0]["reference_name"] if rows else None},
+        "radiusM": radius,
+        "matchCount": len(neighbours),
+        "returnedCount": min(len(neighbours), MAX_ROWS),
+        "rowLimit": MAX_ROWS,
+        # Every neighbour is highlighted; only the nearest rows are listed.
+        "highlightedBuildingIds": [item["buildingId"] for item in neighbours],
+        "buildings": neighbours[:MAX_ROWS],
+        "distanceSource": "jarak terdekat antar outline footprint pada spheroid "
+                          "WGS84, dalam meter (0 berarti bersinggungan)",
+    }
+
+
+STATISTICS = text("""
+SELECT count(*) AS building_count,
+       min(height) AS min_height, max(height) AS max_height, avg(height) AS avg_height,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY height) AS median_height,
+       sum(area) AS total_area, avg(area) AS avg_area, max(area) AS max_area,
+       count(area) AS with_area
+  FROM (SELECT (profile->>'heightM')::double precision AS height,
+               (profile->>'footprintAreaM2')::double precision AS area
+          FROM app.building_profile
+         WHERE dataset_id = :dataset_id AND generator_version = ANY(:generators)) AS derived
+""")
+
+ATTRIBUTE_STATISTICS = text("""
+SELECT count(*) AS objects_with_value,
+       min(value) AS minimum, max(value) AS maximum,
+       avg(value) AS average,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY value) AS median
+  FROM (SELECT (profile -> 'attributes' ->> :name)::double precision AS value
+          FROM app.building_profile
+         WHERE dataset_id = :dataset_id AND generator_version = ANY(:loaders)
+           AND profile -> 'attributes' ->> :name ~ :numeric) AS values
+""")
+
+
+def rounded(value: object, digits: int = 2) -> float | None:
+    return None if value is None else round(float(value), digits)
+
+
+def get_building_statistics(connection: Connection, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Aggregate the derived buildings so the model never has to add up rows itself."""
+    dataset_id = dataset_uuid(arguments)
+    require_dataset(connection, dataset_id)
+    row = connection.execute(
+        STATISTICS, {"dataset_id": dataset_id, "generators": HEIGHT_GENERATORS}
+    ).mappings().one()
+    if row["building_count"] == 0:
+        raise ToolError(
+            f"Dataset {dataset_id} belum punya bangunan turunan; "
+            "jalankan scripts/derive_building_heights.py lebih dulu"
+        )
+    result: dict[str, Any] = {
+        "datasetId": str(dataset_id),
+        "buildingCount": row["building_count"],
+        "heightM": {
+            "min": rounded(row["min_height"]), "max": rounded(row["max_height"]),
+            "average": rounded(row["avg_height"]), "median": rounded(row["median_height"]),
+        },
+        "footprintAreaM2": {
+            "total": rounded(row["total_area"]), "average": rounded(row["avg_area"]),
+            "max": rounded(row["max_area"]),
+            # Datasets loaded before areas were derived have none; say so rather
+            # than reporting a total that silently covers part of the dataset.
+            "buildingsWithArea": row["with_area"],
+        },
+        "source": "app.building_profile, diturunkan dari citydb.geometry_data",
+    }
+    name = str(arguments.get("attributeName") or "").strip()
+    if name and name.lower().replace(" ", "").replace("_", "") in REDUNDANT_ATTRIBUTES:
+        result["ignoredAttributeName"] = name
+        result["note"] = (f"'{name}' diabaikan: tinggi dan luas sudah termasuk di "
+                          "heightM dan footprintAreaM2.")
+        name = ""
+    if name:
+        attribute = connection.execute(
+            ATTRIBUTE_STATISTICS,
+            {"dataset_id": dataset_id, "loaders": LOADER_GENERATORS,
+             "name": name, "numeric": NUMERIC_TEXT},
+        ).mappings().one()
+        if attribute["objects_with_value"] == 0:
+            raise ToolError(
+                f"Atribut '{name}' tidak punya nilai angka di dataset ini; "
+                "periksa attributeVocabulary dari get_dataset_summary"
+            )
+        result["attribute"] = {
+            "name": name,
+            "objectsWithValue": attribute["objects_with_value"],
+            "min": rounded(attribute["minimum"]), "max": rounded(attribute["maximum"]),
+            "average": rounded(attribute["average"]), "median": rounded(attribute["median"]),
+        }
+    return result
+
+
 HANDLERS = {
     "get_dataset_summary": get_dataset_summary,
     "search_buildings": search_buildings,
     "get_building_details": get_building_details,
     "select_buildings_by_height": select_buildings_by_height,
+    "select_buildings_near": select_buildings_near,
+    "get_building_statistics": get_building_statistics,
 }
 
 

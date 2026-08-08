@@ -37,6 +37,8 @@ def test_specifications_expose_only_read_only_tools() -> None:
         "search_buildings",
         "get_building_details",
         "select_buildings_by_height",
+        "select_buildings_near",
+        "get_building_statistics",
     ]
 
 
@@ -75,6 +77,40 @@ def test_the_height_tool_announces_the_superlative_arguments() -> None:
     assert "count" in schema
     description = tools.DESCRIPTIONS["select_buildings_by_height"]
     assert "tertinggi" in description and "terpendek" in description
+
+
+def test_nearby_selection_needs_a_reference_and_a_radius() -> None:
+    with pytest.raises(tools.ToolError, match="ofBuildingId"):
+        tools.execute(SimpleNamespace(), "select_buildings_near",
+                      {"datasetId": "8b1a0e26-0f6c-4a4e-9d0e-1c0f5c2a7d31", "radiusM": 50})
+    with pytest.raises(tools.ToolError, match="radiusM"):
+        tools.execute(SimpleNamespace(), "select_buildings_near",
+                      {"datasetId": "8b1a0e26-0f6c-4a4e-9d0e-1c0f5c2a7d31",
+                       "ofBuildingId": "logical:X"})
+
+
+@pytest.mark.parametrize("radius", [0, -5, 100_000])
+def test_nearby_selection_rejects_a_useless_radius(radius: float) -> None:
+    # Zero selects nothing and a city-wide radius is a whole-dataset query in
+    # disguise; both would be answered confidently and mean nothing.
+    with pytest.raises(tools.ToolError, match="radiusM"):
+        tools.execute(SimpleNamespace(), "select_buildings_near",
+                      {"datasetId": "8b1a0e26-0f6c-4a4e-9d0e-1c0f5c2a7d31",
+                       "ofBuildingId": "logical:X", "radiusM": radius})
+
+
+def test_the_nearby_tool_measures_outlines_not_bounding_boxes() -> None:
+    # A bounding box on a dense complex overlaps its neighbours, which reported
+    # two thirds of the dataset as zero metres away. The query must not go back.
+    assert "footprint::geography" in str(tools.NEARBY)
+    assert "bounding_box" not in str(tools.NEARBY)
+
+
+def test_statistics_only_aggregate_derived_rows() -> None:
+    # Attribute rows live in the same table under a different generator; folding
+    # them in would count every object twice.
+    assert "ANY(:generators)" in str(tools.STATISTICS)
+    assert "percentile_cont" in str(tools.STATISTICS)
 
 
 def test_height_selection_rejects_non_numeric_bound() -> None:
