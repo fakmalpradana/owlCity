@@ -43,6 +43,8 @@
   textarea { flex: 1; resize: vertical; min-height: 2.6rem; max-height: 9rem; }
   .hint { font-size: .75rem; color: var(--muted); padding: 0 1rem .5rem; }
   .hint button { padding: .2rem .45rem; font-size: .75rem; margin-right: .3rem; }
+  #exportButtons { display: flex; gap: .4rem; margin-top: .5rem; }
+  #exportButtons button { flex: 1; font-size: .78rem; }
 </style>
 </head>
 <body>
@@ -75,6 +77,12 @@
     <div id="providerStatus"></div>
     <h2 data-i18n="datasetInfo" style="margin-top:1.2rem">Info dataset</h2>
     <div id="datasetInfo" class="detail"></div>
+    <h2 data-i18n="exportTitle" style="margin-top:1.2rem">Ekspor</h2>
+    <div class="detail" id="exportNote"></div>
+    <div id="exportButtons">
+      <button id="exportGeojson">GeoJSON</button>
+      <button id="exportCityjson">CityJSON</button>
+    </div>
     <h2 data-i18n="promptNote" style="margin-top:1.2rem">Catatan</h2>
     <div class="detail" data-i18n="promptNoteBody"></div>
   </aside>
@@ -101,6 +109,10 @@ const TEXT = {
     viewerHighlight: (n) => `${n} bangunan disorot dari hasil tool.`,
     picked: "Terpilih",
     height: "Tinggi",
+    exportTitle: "Ekspor",
+    exportAll: "Belum ada seleksi. Ekspor akan berisi seluruh dataset.",
+    exportSome: (n) => `${n} bangunan terpilih akan diekspor.`,
+    exportFailed: "Ekspor gagal",
     examples: ["Ringkas dataset yang aktif", "Ada berapa objek dan LOD apa saja?", "Pilih bangunan dengan tinggi di atas 50 meter", "Pilih bangunan yang tingginya antara 10 dan 20 meter"],
   },
   en: {
@@ -116,6 +128,10 @@ const TEXT = {
     viewerHighlight: (n) => `${n} buildings highlighted from the tool result.`,
     picked: "Selected",
     height: "Height",
+    exportTitle: "Export",
+    exportAll: "Nothing selected yet. The export will contain the whole dataset.",
+    exportSome: (n) => `${n} selected buildings will be exported.`,
+    exportFailed: "Export failed",
     examples: ["Summarise the active dataset", "How many objects and which LODs?", "Select buildings taller than 50 metres", "Select buildings between 10 and 20 metres"],
   },
 };
@@ -134,10 +150,41 @@ function setViewerNote(key, arg) {
   el("viewerNote").textContent = typeof value === "function" ? value(arg) : value;
 }
 
+// Whatever the last tool highlighted is what "export selection" means.
+let selection = [];
+
+function setSelection(ids) {
+  selection = ids;
+  el("exportNote").textContent = ids.length ? t("exportSome")(ids.length) : t("exportAll");
+}
+
+async function download(format) {
+  const datasetId = el("dataset").value;
+  if (!datasetId) return;
+  try {
+    const response = await fetch("/api/v1/exports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ datasetId, format, buildingIds: selection.length ? selection : null }),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+    const url = URL.createObjectURL(await response.blob());
+    const anchor = Object.assign(document.createElement("a"), {
+      href: url,
+      download: `owlcity-${datasetId}.${format === "cityjson" ? "city.json" : "geojson"}`,
+    });
+    anchor.click();
+    URL.revokeObjectURL(url);
+  } catch (error) {
+    note(`${t("exportFailed")}: ${error}`, undefined, true);
+  }
+}
+
 function applyLocale() {
   document.documentElement.lang = locale;
   for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = t(node.dataset.i18n);
   if (viewerNoteKey) setViewerNote(viewerNoteKey, viewerNoteArg);
+  setSelection(selection);
   for (const node of document.querySelectorAll("[data-i18n-placeholder]")) node.placeholder = t(node.dataset.i18nPlaceholder);
   el("examples").replaceChildren(...t("examples").map((example) => {
     const button = document.createElement("button");
@@ -288,8 +335,9 @@ async function send() {
           note(`${t("toolCall")}: ${payload.name}`, payload.arguments);
         } else if (event === "toolResult") {
           note(`${t("toolResult")}: ${payload.name}`, payload.result, Boolean(payload.result?.error));
-          if (viewer && Array.isArray(payload.result?.highlightedBuildingIds)) {
-            setViewerNote("viewerHighlight", viewer.highlight(payload.result.highlightedBuildingIds));
+          if (Array.isArray(payload.result?.highlightedBuildingIds)) {
+            setSelection(payload.result.highlightedBuildingIds);
+            if (viewer) setViewerNote("viewerHighlight", viewer.highlight(selection));
           }
         } else if (event === "repair") {
           endRound();
@@ -316,7 +364,9 @@ el("send").onclick = send;
 el("input").onkeydown = (event) => {
   if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); send(); }
 };
-el("dataset").onchange = showDataset;
+el("dataset").onchange = () => { setSelection([]); showDataset(); };
+el("exportGeojson").onclick = () => download("geojson");
+el("exportCityjson").onclick = () => download("cityjson");
 el("locale").onchange = (event) => { locale = event.target.value; applyLocale(); };
 applyLocale();
 loadProviders();

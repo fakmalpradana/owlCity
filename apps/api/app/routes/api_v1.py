@@ -9,12 +9,12 @@ from typing import Any, Literal
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import llm, tools
+from app import exports, llm, tools
 from app.db import get_reader_connection
 
 router = APIRouter(prefix="/api/v1", tags=["demo"])
@@ -73,6 +73,59 @@ def read_building_footprints(
         return tools.building_footprints(connection, tools.dataset_uuid({"datasetId": dataset_id}))
     except tools.ToolError as error:
         raise HTTPException(status_code=404, detail=str(error)) from None
+
+
+class ExportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dataset_id: str = Field(alias="datasetId")
+    format: Literal["geojson", "cityjson"]
+    building_ids: list[str] | None = Field(default=None, alias="buildingIds", max_length=5000)
+
+
+@router.post("/exports")
+def create_export(
+    body: ExportRequest, connection: Connection = Depends(get_reader_connection)
+) -> Response:
+    """Download the current selection, or the whole dataset, as a real file.
+
+    ponytail: the file is returned inline instead of being stored and listed in
+    app.export. Add the row and a downloadUrl when exports must be re-downloaded.
+    """
+    try:
+        dataset_id = tools.dataset_uuid({"datasetId": body.dataset_id})
+        footprints = tools.building_footprints(connection, dataset_id)
+    except tools.ToolError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from None
+
+    origin = footprints.get("origin") or [0.0, 0.0]
+    absolute = [
+        dict(building, ring=[[point[0] + origin[0], point[1] + origin[1]]
+                             for point in building["ring"]])
+        for building in footprints["buildings"]
+    ]
+    if body.building_ids:
+        wanted = list(dict.fromkeys(body.building_ids))
+        available = {building["buildingId"] for building in absolute}
+        missing = [identifier for identifier in wanted if identifier not in available]
+        if missing:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Bangunan tidak ada di dataset ini: {', '.join(missing[:10])}",
+            )
+        absolute = [building for building in absolute if building["buildingId"] in set(wanted)]
+
+    build, media_type, suffix = exports.FORMATS[body.format]
+    try:
+        document = build(str(dataset_id), absolute, footprints.get("crs"))
+    except exports.ExportError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    return Response(
+        content=json.dumps(document, ensure_ascii=False),
+        media_type=media_type,
+        headers={"Content-Disposition":
+                 f'attachment; filename="owlcity-{dataset_id}.{suffix}"'},
+    )
 
 
 @router.get("/copilot/providers")
