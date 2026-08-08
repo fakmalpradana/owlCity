@@ -94,10 +94,14 @@ def test_root_docker_context_excludes_secrets_inputs_and_generated_files() -> No
 
 def test_compose_has_one_database_authority_and_all_healthchecks() -> None:
     services = compose()["services"]
-    assert set(services) == {"db", "redis", "api", "worker", "web"}
+    # citydb-tool is a one-shot CLI behind the "tools" profile, not a running
+    # service, so it has no healthcheck and never starts with the stack.
+    assert set(services) == {"db", "redis", "api", "worker", "web", "citydb-tool"}
+    assert services["citydb-tool"]["profiles"] == ["tools"]
     assert services["db"]["image"] == f"${{CITYDB_IMAGE:-{NATIVE_IMAGE}}}"
     assert services["db"]["platform"] == f"${{CITYDB_PLATFORM:-{NATIVE_PLATFORM}}}"
-    assert all("healthcheck" in service for service in services.values())
+    long_running = {name: s for name, s in services.items() if name != "citydb-tool"}
+    assert all("healthcheck" in service for service in long_running.values())
     assert "postgres" not in services
     assert "ollama" not in services
 
@@ -136,7 +140,9 @@ def test_compose_pins_database_redis_ports_mounts_and_srid() -> None:
     services = compose()["services"]
     db = services["db"]
     assert db["ports"] == ["127.0.0.1:${POSTGRES_PORT:-5432}:5432"]
-    assert db["environment"]["SRID"] == "4326"
+    # Metric, not 4326: citydb-tool imports coordinates verbatim, so the
+    # database CRS is the data CRS and heights have to mean metres.
+    assert db["environment"]["SRID"] == "${CITYDB_SRID:-32749}"
     assert "citydb_data:/var/lib/postgresql/data" in db["volumes"]
     assert (
         "./infrastructure/database/001-roles.sh:"

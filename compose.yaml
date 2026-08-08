@@ -10,7 +10,12 @@ services:
       OWL_WORKER_DB_PASSWORD: ${OWL_WORKER_DB_PASSWORD:-owlcity-worker-dev}
       OWL_READER_DB_PASSWORD: ${OWL_READER_DB_PASSWORD:-owlcity-reader-dev}
       OWL_TOOL_DB_PASSWORD: ${OWL_TOOL_DB_PASSWORD:-owlcity-tool-dev}
-      SRID: "4326"
+      # citydb-tool imports coordinates as they are: no reprojection option
+      # exists. So the database CRS has to be the data CRS, and it has to be
+      # metric for heights and areas to mean anything. Sources in another zone
+      # are reprojected by scripts/reproject_citygml.py before import.
+      SRID: ${CITYDB_SRID:-32749}
+      SRS_NAME: ${CITYDB_SRS_NAME:-EPSG:32749}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
@@ -21,6 +26,24 @@ services:
       interval: 5s
       timeout: 5s
       retries: 30
+
+  # Run on demand, never as a long-lived service:
+  #   docker compose run --rm citydb-tool <args>
+  citydb-tool:
+    profiles: ["tools"]
+    image: ${CITYDB_TOOL_IMAGE:-3dcitydb/citydb-tool:1.3.2}
+    environment:
+      CITYDB_HOST: db
+      CITYDB_PORT: "5432"
+      CITYDB_NAME: ${POSTGRES_DB:-citydb}
+      CITYDB_USERNAME: owlcity_tool
+      CITYDB_PASSWORD: ${OWL_TOOL_DB_PASSWORD:-owlcity-tool-dev}
+    volumes:
+      - ./data:/data:ro
+      - ./storage:/workspace/storage
+    depends_on:
+      db:
+        condition: service_healthy
 
   redis:
     image: redis:7.4.5-alpine@sha256:bb186d083732f669da90be8b0f975a37812b15e913465bb14d845db72a4e3e08
