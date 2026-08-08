@@ -13,3 +13,6 @@ __pycache__/
 node_modules/
 .next/
 .pnpm-store/
+.tmp/
+# drawio writes a lock/backup file next to the diagram while it is open
+.$*.bkp

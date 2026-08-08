@@ -1,0 +1,100 @@
+<mxfile host="Electron">
+  <diagram name="Alur Kerja Prompting - OwlCity" id="owlcity-flow">
+    <mxGraphModel dx="1889" dy="1645" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="900" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" parent="1" style="text;html=1;fontSize=26;fontStyle=1;align=center;verticalAlign=middle;fontColor=#1A1A2E;" value="Bagaimana OwlCity Menjawab Pertanyaan Anda" vertex="1">
+          <mxGeometry height="45" width="1194" x="213" y="64" as="geometry" />
+        </mxCell>
+        <mxCell id="subtitle" parent="1" style="text;html=1;fontSize=15;fontStyle=2;align=center;verticalAlign=middle;fontColor=#555577;" value="Dari pertanyaan sederhana menjadi jawaban berbasis data kota 3D yang akurat" vertex="1">
+          <mxGeometry height="30" width="1172" x="213" y="104" as="geometry" />
+        </mxCell>
+        <mxCell id="step1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DAE8FC;strokeColor=#6C8EBF;fontSize=15;fontStyle=1;arcSize=12;" value="1. Pengguna Bertanya" vertex="1">
+          <mxGeometry height="90" width="220" x="193" y="224" as="geometry" />
+        </mxCell>
+        <mxCell id="step1desc" parent="1" style="text;html=1;fontSize=12;align=center;verticalAlign=top;fontColor=#333355;whiteSpace=wrap;" value="&lt;font style=&quot;font-size: 16px;&quot;&gt;&quot;Bangunan mana yang berisiko banjir di Kelurahan X?&quot;&lt;/font&gt;" vertex="1">
+          <mxGeometry height="55" width="220" x="193" y="314" as="geometry" />
+        </mxCell>
+        <mxCell id="step2" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFE6CC;strokeColor=#D79B00;fontSize=15;fontStyle=1;arcSize=12;shadow=1;" value="2. AI / Local LLM&#xa;Memahami Maksud Pertanyaan" vertex="1">
+          <mxGeometry height="110" width="260" x="509" y="214" as="geometry" />
+        </mxCell>
+        <mxCell id="step2desc" parent="1" style="text;html=1;fontSize=12;align=center;verticalAlign=top;fontColor=#333355;whiteSpace=wrap;" value="&lt;font style=&quot;font-size: 15px;&quot;&gt;LLM berjalan lokal (privat &amp;amp; aman) menerjemahkan bahasa sehari-hari menjadi permintaan data yang tepat&lt;/font&gt;" vertex="1">
+          <mxGeometry height="55" width="260" x="515" y="331" as="geometry" />
+        </mxCell>
+        <mxCell id="step3" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D5E8D4;strokeColor=#82B366;fontSize=15;fontStyle=1;arcSize=12;shadow=1;" value="3. Basis Data Kota 3D&#xa;(3DCityDB + CityGML)" vertex="1">
+          <mxGeometry height="110" width="260" x="851" y="214" as="geometry" />
+        </mxCell>
+        <mxCell id="step3desc" parent="1" style="text;html=1;fontSize=12;align=center;verticalAlign=top;fontColor=#333355;whiteSpace=wrap;" value="&lt;font style=&quot;font-size: 15px;&quot;&gt;Standar data kota digital resmi (OGC CityGML) menyimpan bangunan, jalan, dan infrastruktur secara presisi 3D&lt;/font&gt;" vertex="1">
+          <mxGeometry height="55" width="260" x="854" y="331" as="geometry" />
+        </mxCell>
+        <mxCell id="step4" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFE6CC;strokeColor=#D79B00;fontSize=15;fontStyle=1;arcSize=12;" value="4. AI Menyusun Jawaban" vertex="1">
+          <mxGeometry height="90" width="220" x="1160" y="395" as="geometry" />
+        </mxCell>
+        <mxCell id="step4desc" parent="1" style="text;html=1;fontSize=12;align=center;verticalAlign=top;fontColor=#333355;whiteSpace=wrap;" value="&lt;font style=&quot;font-size: 15px;&quot;&gt;Data mentah diolah menjadi ringkasan &amp;amp; visual yang mudah dipahami&lt;/font&gt;" vertex="1">
+          <mxGeometry height="55" width="220" x="1171" y="494" as="geometry" />
+        </mxCell>
+        <mxCell id="step5" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E1D5E7;strokeColor=#9673A6;fontSize=15;fontStyle=1;arcSize=12;" value="5. Hasil Ditampilkan" vertex="1">
+          <mxGeometry height="90" width="200" x="1171" y="595" as="geometry" />
+        </mxCell>
+        <mxCell id="step5desc" parent="1" style="text;html=1;fontSize=12;align=center;verticalAlign=top;fontColor=#333355;whiteSpace=wrap;" value="&lt;font style=&quot;font-size: 15px;&quot;&gt;Peta 3D interaktif + jawaban teks siap dipakai untuk keputusan&lt;/font&gt;" vertex="1">
+          <mxGeometry height="55" width="200" x="1175" y="690" as="geometry" />
+        </mxCell>
+        <mxCell id="a1" edge="1" parent="1" source="step1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#666666;strokeWidth=2;endArrow=block;" target="step2">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="a2" edge="1" parent="1" source="step2" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#666666;strokeWidth=2;endArrow=block;" target="step3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="a3label" parent="1" style="text;html=1;fontSize=10;fontStyle=2;fontColor=#888888;align=center;" value="&lt;font style=&quot;font-size: 17px;&quot;&gt;kirim pertanyaan terstruktur&lt;/font&gt;" vertex="1">
+          <mxGeometry height="20" width="140" x="753" y="184" as="geometry" />
+        </mxCell>
+        <mxCell id="a3" edge="1" parent="1" source="step3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#666666;strokeWidth=2;endArrow=block;" target="step4">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="a3blabel" parent="1" style="text;html=1;fontSize=10;fontStyle=2;fontColor=#888888;align=center;" value="&lt;font style=&quot;font-size: 16px;&quot;&gt;kembalikan data 3D relevan&lt;/font&gt;" vertex="1">
+          <mxGeometry height="20" width="140" x="1093" y="184" as="geometry" />
+        </mxCell>
+        <mxCell id="a4" edge="1" parent="1" source="step4" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#666666;strokeWidth=2;endArrow=block;" target="step5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="loopback" edge="1" parent="1" source="step3" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#B85450;strokeWidth=1.5;dashed=1;endArrow=block;exitX=0.5;exitY=1;entryX=0.5;entryY=1;" target="step2" value="&lt;font style=&quot;font-size: 14px;&quot;&gt;AI dapat memperjelas / query ulang bila perlu&lt;/font&gt;">
+          <mxGeometry relative="1" x="0.001" as="geometry">
+            <mxPoint as="offset" />
+            <Array as="points">
+              <mxPoint x="983" y="424" />
+              <mxPoint x="639" y="424" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="legend1" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFE6CC;strokeColor=#D79B00;" vertex="1">
+          <mxGeometry height="20" width="20" x="216" y="720" as="geometry" />
+        </mxCell>
+        <mxCell id="legend1t" parent="1" style="text;html=1;fontSize=12;align=left;verticalAlign=middle;fontColor=#333355;" value="AI / Local LLM — otak yang memahami bahasa manusia" vertex="1">
+          <mxGeometry height="20" width="420" x="246" y="720" as="geometry" />
+        </mxCell>
+        <mxCell id="legend2" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#D5E8D4;strokeColor=#82B366;" vertex="1">
+          <mxGeometry height="20" width="20" x="666" y="720" as="geometry" />
+        </mxCell>
+        <mxCell id="legend2t" parent="1" style="text;html=1;fontSize=12;align=left;verticalAlign=middle;fontColor=#333355;" value="3DCityDB / CityGML — sumber data kota digital resmi &amp; standar" vertex="1">
+          <mxGeometry height="20" width="460" x="696" y="720" as="geometry" />
+        </mxCell>
+        <mxCell id="ooBkqNOGN4IHP2ZNbmJn-1" connectable="0" parent="1" style="group" value="" vertex="1">
+          <mxGeometry height="185" width="891" x="216" y="494" as="geometry" />
+        </mxCell>
+        <mxCell id="usecase" parent="ooBkqNOGN4IHP2ZNbmJn-1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F5F5F5;strokeColor=#666666;fontSize=15;fontStyle=1;align=left;verticalAlign=top;spacingLeft=15;spacingTop=10;arcSize=6;" value="Contoh Use Case" vertex="1">
+          <mxGeometry height="185" width="891" as="geometry" />
+        </mxCell>
+        <mxCell id="uc1" parent="ooBkqNOGN4IHP2ZNbmJn-1" style="text;html=1;fontSize=12;align=left;verticalAlign=top;fontColor=#333355;whiteSpace=wrap;" value="&lt;font style=&quot;font-size: 20px;&quot;&gt;Perencanaan Kota&lt;br&gt;&quot;Bangunan mana yang melebihi batas ketinggian di zona ini?&quot;&lt;/font&gt;" vertex="1">
+          <mxGeometry height="70" width="283" x="17" y="57.5" as="geometry" />
+        </mxCell>
+        <mxCell id="uc2" parent="ooBkqNOGN4IHP2ZNbmJn-1" style="text;html=1;fontSize=12;align=left;verticalAlign=top;fontColor=#333355;whiteSpace=wrap;" value="&lt;font style=&quot;font-size: 20px;&quot;&gt;Mitigasi Bencana&lt;br&gt;&quot;Berapa banyak rumah terdampak jika muka air naik 2 meter?&quot;&lt;/font&gt;" vertex="1">
+          <mxGeometry height="70" width="252" x="339" y="61" as="geometry" />
+        </mxCell>
+        <mxCell id="uc3" parent="ooBkqNOGN4IHP2ZNbmJn-1" style="text;html=1;fontSize=12;align=left;verticalAlign=top;fontColor=#333355;whiteSpace=wrap;" value="&lt;font style=&quot;font-size: 20px;&quot;&gt;Pelaporan Eksekutif&lt;br&gt;&quot;Tampilkan ringkasan aset infrastruktur di area X dalam 3D&quot;&lt;/font&gt;" vertex="1">
+          <mxGeometry height="70" width="252" x="618" y="69" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
