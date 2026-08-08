@@ -64,6 +64,11 @@ tersorot:
   prompt sistem Copilot, yang selalu Bahasa Indonesia.
 - **Streaming SSE** dengan urutan event deterministik:
   `start → toolCall → toolResult → delta → done`.
+- **Impor dataset lewat UI**: unggah `.gml`, statusnya dipantau lewat `app.job`,
+  lalu dataset baru langsung terpilih. Menjalankan skrip loader yang sama dengan
+  jalur CLI.
+- **Ekspor** seleksi atau seluruh dataset ke GeoJSON (WGS84, siap dibuka di QGIS)
+  dan CityJSON 1.1 (solid LOD1 hasil ekstrusi footprint, pada CRS sumber).
 
 Data yang dipakai pada demo:
 
@@ -186,6 +191,9 @@ yang sudah dibatasi — bukan CityGML mentah atau kredensial database.
 | `GET /api/v1/datasets/{id}/summary` | ringkasan satu dataset |
 | `GET /api/v1/datasets/{id}/objects/{gmlId}` | detail satu objek kota |
 | `GET /api/v1/datasets/{id}/buildings` | footprint dan tinggi untuk viewer |
+| `POST /api/v1/datasets/import` | unggah `.gml`, jalankan impor, kembalikan `jobId` |
+| `GET /api/v1/jobs/{jobId}` | status impor yang sedang berjalan |
+| `POST /api/v1/exports` | ekspor seleksi/dataset ke GeoJSON atau CityJSON |
 | `GET /api/v1/copilot/providers` | status provider LLM |
 | `POST /api/v1/copilot/chat` | percakapan Copilot sebagai SSE |
 
@@ -199,8 +207,7 @@ Ini yang **belum** ada, supaya tidak ada yang salah paham:
 | Import geometry via `citydb-tool` | belum; loader hanya memuat metadata, `findings.geometryImported = false` |
 | Viewer produksi (Next.js, 3D Tiles) | belum; viewer v0.1 adalah footprint yang diekstrusi di halaman statis, bukan mesh LOD2/LOD3 asli |
 | Persistensi percakapan ke database | belum; riwayat chat dipegang browser meski tabelnya sudah ada |
-| Upload dataset lewat UI | belum; pemuatan data lewat skrip CLI |
-| Ekspor CityJSON/CityGML | belum |
+| Ekspor CityGML | belum; butuh `citydb-tool`. GeoJSON dan CityJSON sudah ada |
 
 Catatan teknis lain: tinggi bangunan bersifat relatif terhadap bidang tanah
 model karena sumber yang diuji tidak menyimpan elevasi absolut. Model lokal
@@ -212,6 +219,11 @@ ini dengan satu putaran perbaikan yang terlihat di UI.
 ```bash
 PYTHONPATH=apps/api:apps/worker python3 -m pytest tests/foundation apps/api/tests apps/worker/tests -q
 ```
+
+> **Jangan `source .env.demo` sebelum menjalankan pytest.** Test verifikasi
+> migration menjalankan `alembic downgrade base`, yang menghapus seluruh schema
+> `app`. Test itu kini menolak berjalan bila database tujuan masih berisi
+> dataset; untuk sengaja menimpanya, set `ALLOW_DESTRUCTIVE_MIGRATION_TESTS=1`.
 
 ```bash
 python3 -m ruff check apps/api apps/worker tests scripts

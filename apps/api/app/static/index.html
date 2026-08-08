@@ -43,6 +43,8 @@
   textarea { flex: 1; resize: vertical; min-height: 2.6rem; max-height: 9rem; }
   .hint { font-size: .75rem; color: var(--muted); padding: 0 1rem .5rem; }
   .hint button { padding: .2rem .45rem; font-size: .75rem; margin-right: .3rem; }
+  #importForm { display: flex; flex-direction: column; gap: .4rem; margin-bottom: .5rem; }
+  #importForm input { font: inherit; font-size: .78rem; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: .35rem .45rem; }
   #exportButtons { display: flex; gap: .4rem; margin-top: .5rem; }
   #exportButtons button { flex: 1; font-size: .78rem; }
 </style>
@@ -77,6 +79,13 @@
     <div id="providerStatus"></div>
     <h2 data-i18n="datasetInfo" style="margin-top:1.2rem">Info dataset</h2>
     <div id="datasetInfo" class="detail"></div>
+    <h2 data-i18n="importTitle" style="margin-top:1.2rem">Impor dataset</h2>
+    <div id="importForm">
+      <input id="importFile" type="file" accept=".gml">
+      <input id="importName" type="text" data-i18n-placeholder="importNamePlaceholder">
+      <button id="importStart" data-i18n="importStart">Impor</button>
+    </div>
+    <div class="detail" id="importStatus"></div>
     <h2 data-i18n="exportTitle" style="margin-top:1.2rem">Ekspor</h2>
     <div class="detail" id="exportNote"></div>
     <div id="exportButtons">
@@ -113,6 +122,13 @@ const TEXT = {
     exportAll: "Belum ada seleksi. Ekspor akan berisi seluruh dataset.",
     exportSome: (n) => `${n} bangunan terpilih akan diekspor.`,
     exportFailed: "Ekspor gagal",
+    importTitle: "Impor dataset",
+    importStart: "Impor",
+    importNamePlaceholder: "Nama dataset",
+    importNeedsFile: "Pilih berkas .gml dan isi nama dataset lebih dulu.",
+    importRunning: (phase, message) => `${phase}: ${message}`,
+    importDone: "Impor selesai. Dataset baru sudah dipilih.",
+    importFailed: "Impor gagal",
     examples: ["Ringkas dataset yang aktif", "Ada berapa objek dan LOD apa saja?", "Pilih bangunan dengan tinggi di atas 50 meter", "Pilih bangunan yang tingginya antara 10 dan 20 meter"],
   },
   en: {
@@ -132,6 +148,13 @@ const TEXT = {
     exportAll: "Nothing selected yet. The export will contain the whole dataset.",
     exportSome: (n) => `${n} selected buildings will be exported.`,
     exportFailed: "Export failed",
+    importTitle: "Import dataset",
+    importStart: "Import",
+    importNamePlaceholder: "Dataset name",
+    importNeedsFile: "Pick a .gml file and give the dataset a name first.",
+    importRunning: (phase, message) => `${phase}: ${message}`,
+    importDone: "Import finished. The new dataset is now selected.",
+    importFailed: "Import failed",
     examples: ["Summarise the active dataset", "How many objects and which LODs?", "Select buildings taller than 50 metres", "Select buildings between 10 and 20 metres"],
   },
 };
@@ -177,6 +200,42 @@ async function download(format) {
     URL.revokeObjectURL(url);
   } catch (error) {
     note(`${t("exportFailed")}: ${error}`, undefined, true);
+  }
+}
+
+async function startImport() {
+  const file = el("importFile").files[0];
+  const displayName = el("importName").value.trim();
+  if (!file || !displayName) { el("importStatus").textContent = t("importNeedsFile"); return; }
+  const form = new FormData();
+  form.append("file", file);
+  form.append("displayName", displayName);
+  el("importStart").disabled = true;
+  try {
+    const response = await fetch("/api/v1/datasets/import", { method: "POST", body: form });
+    const started = await response.json();
+    if (!response.ok) throw new Error(started.detail ?? `HTTP ${response.status}`);
+    // Polling, not SSE: an import is a handful of state changes over a minute.
+    while (true) {
+      await new Promise((resume) => setTimeout(resume, 1500));
+      const job = await (await fetch(`/api/v1/jobs/${started.jobId}`)).json();
+      el("importStatus").textContent = t("importRunning")(job.phase, job.message);
+      if (job.status === "failed") throw new Error(job.error?.detail ?? job.message);
+      if (job.status === "completed") {
+        await loadDatasets();
+        if (job.datasetId) el("dataset").value = job.datasetId;
+        setSelection([]);
+        await showDataset();
+        el("importStatus").textContent = t("importDone");
+        el("importFile").value = "";
+        el("importName").value = "";
+        return;
+      }
+    }
+  } catch (error) {
+    el("importStatus").textContent = `${t("importFailed")}: ${error.message ?? error}`;
+  } finally {
+    el("importStart").disabled = false;
   }
 }
 
@@ -365,6 +424,7 @@ el("input").onkeydown = (event) => {
   if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); send(); }
 };
 el("dataset").onchange = () => { setSelection([]); showDataset(); };
+el("importStart").onclick = startImport;
 el("exportGeojson").onclick = () => download("geojson");
 el("exportCityjson").onclick = () => download("cityjson");
 el("locale").onchange = (event) => { locale = event.target.value; applyLocale(); };

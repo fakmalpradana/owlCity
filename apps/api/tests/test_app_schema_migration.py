@@ -450,8 +450,32 @@ def migration_url() -> str:
     return url
 
 
+def holds_data(url: str) -> bool:
+    """True when the target database already has datasets loaded into it."""
+    engine = sa.create_engine(url)
+    try:
+        with engine.connect() as connection:
+            return bool(connection.execute(
+                text("SELECT count(*) FROM app.dataset WHERE archived_at IS NULL")
+            ).scalar_one())
+    except sa.exc.SQLAlchemyError:
+        # No app schema yet, or no reachable database: nothing to protect.
+        return False
+    finally:
+        engine.dispose()
+
+
 @pytest.fixture(scope="module")
 def migrated_engine(migration_url: str) -> sa.Engine:
+    # This fixture drops the whole app schema. Pointing MIGRATION_DATABASE_URL at
+    # the demo database and running pytest would silently destroy every loaded
+    # dataset, so refuse unless the caller says the database is disposable.
+    if holds_data(migration_url) and not os.environ.get("ALLOW_DESTRUCTIVE_MIGRATION_TESTS"):
+        pytest.skip(
+            "MIGRATION_DATABASE_URL points at a database that holds datasets; these tests "
+            "drop the app schema. Point it at a scratch database, or set "
+            "ALLOW_DESTRUCTIVE_MIGRATION_TESTS=1 to wipe this one on purpose."
+        )
     config = Config("alembic.ini")
     command.downgrade(config, "base")
     command.upgrade(config, "head")

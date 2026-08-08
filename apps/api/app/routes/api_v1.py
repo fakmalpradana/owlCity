@@ -5,20 +5,44 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from typing import Any, Literal
+from uuid import UUID, uuid4
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    UploadFile,
+)
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import exports, llm, tools
-from app.db import get_reader_connection
+from app import exports, importer, llm, tools
+from app.db import get_connection, get_reader_connection
+from app.queue import persist_and_enqueue_job
+from app.settings import Settings
 
 router = APIRouter(prefix="/api/v1", tags=["demo"])
 MAX_TOOL_ROUNDS = 3
+
+
+class NoQueue:
+    """Records the job row without publishing it: this import runs in-process.
+
+    ponytail: see app/importer.py. Swap for the real Redis publisher the day the
+    demo actually runs a worker.
+    """
+
+    def rpush(self, key: str, value: str) -> None:
+        return None
 
 
 class ChatMessage(BaseModel):
@@ -73,6 +97,71 @@ def read_building_footprints(
         return tools.building_footprints(connection, tools.dataset_uuid({"datasetId": dataset_id}))
     except tools.ToolError as error:
         raise HTTPException(status_code=404, detail=str(error)) from None
+
+
+@router.post("/datasets/import", status_code=202)
+async def import_dataset(
+    request: Request,
+    background: BackgroundTasks,
+    file: UploadFile = File(...),
+    display_name: str = Form(..., alias="displayName", min_length=1, max_length=200),
+) -> dict[str, str]:
+    """Accept a CityGML upload and start the import that the CLI scripts do."""
+    # Settings are read here rather than kept on app.state: the migration URL is a
+    # credential, and app.state is reachable from every request. Same pattern as
+    # app/queue.py:enqueue.
+    settings = Settings()
+    engine = request.app.state.db_engine
+    try:
+        database_url = settings.require_migration_database_url()
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="MIGRATION_DATABASE_URL belum diisi, impor lewat UI tidak bisa dijalankan",
+        ) from None
+
+    try:
+        path = await run_in_threadpool(
+            importer.save_upload, file.file, file.filename or "", settings.storage_root
+        )
+    except importer.UploadRejected as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    except OSError as error:
+        raise HTTPException(status_code=500, detail=f"Gagal menyimpan berkas: {error}") from None
+
+    job_id = uuid4()
+    persist_and_enqueue_job(
+        engine, NoQueue(), job_id=job_id, job_type="import",
+        input_metadata={"sourceFilename": path.name, "displayName": display_name},
+    )
+    background.add_task(importer.run_import, engine, job_id, path, display_name, database_url)
+    return {"jobId": str(job_id)}
+
+
+@router.get("/jobs/{job_id}")
+def read_job(job_id: str, connection: Connection = Depends(get_connection)) -> dict[str, Any]:
+    try:
+        identifier = UUID(job_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"jobId '{job_id}' bukan UUID") from None
+    row = connection.execute(
+        text("""SELECT job_id, type, dataset_id, status, progress, phase, message, error,
+                output_metadata FROM app.job WHERE job_id = :job_id"""),
+        {"job_id": identifier},
+    ).mappings().first()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Job {job_id} tidak ditemukan")
+    return {
+        "jobId": str(row["job_id"]),
+        "type": row["type"],
+        "datasetId": str(row["dataset_id"]) if row["dataset_id"] else None,
+        "status": row["status"],
+        "progress": row["progress"],
+        "phase": row["phase"],
+        "message": row["message"],
+        "error": row["error"],
+        "output": row["output_metadata"],
+    }
 
 
 class ExportRequest(BaseModel):
