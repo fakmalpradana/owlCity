@@ -49,7 +49,7 @@ tersorot:
 ## Yang sudah berjalan di v0.1
 
 - **Dua provider LLM**, dipilih eksplisit, tanpa fallback diam-diam:
-  Qwen lokal (`qwen2.5:3b` via Ollama) dan Gemini (`gemini-flash-latest`).
+  Qwen lokal (`qwen2.5:7b` via Ollama) dan Gemini (`gemini-flash-latest`).
   Status tiap provider terlihat di UI.
 - **Empat tool read-only**: `get_dataset_summary`, `search_buildings`,
   `get_building_details`, `select_buildings_by_height`. `search_buildings` bisa
@@ -214,17 +214,41 @@ Ini yang **belum** ada, supaya tidak ada yang salah paham:
 | Ekspor CityGML | belum; butuh `citydb-tool`. GeoJSON dan CityJSON sudah ada |
 
 Catatan teknis lain: tinggi bangunan bersifat relatif terhadap bidang tanah
-model karena sumber yang diuji tidak menyimpan elevasi absolut. Model lokal
-`qwen2.5:3b` sesekali menjelaskan tool alih-alih memanggilnya; server menangani
-ini dengan satu putaran perbaikan yang terlihat di UI.
+model karena sumber yang diuji tidak menyimpan elevasi absolut. Model kecil
+sesekali menjelaskan tool alih-alih memanggilnya; server menangani ini dengan
+satu putaran perbaikan yang terlihat di UI.
 
-**Pertanyaan atribut butuh model yang lebih besar.** `search_buildings` menerima
-`attributeFilters` berupa daftar objek, dan `qwen2.5:3b` konsisten gagal
-menyusunnya — ia menaruh atribut angka di filter teks lalu menjawab "tidak ada
-yang cocok". Jawabannya tetap jujur (tidak ada angka karangan), tapi salah.
-Untuk pertanyaan seperti *"pilih kos yang berstatus sewa dan dibangun setelah
-2020"*, pakai Gemini atau setel `OLLAMA_MODEL=qwen2.5:7b`; keduanya memanggil
-tool dengan benar sekali jalan.
+### Pilihan model lokal
+
+Diuji dengan lima prompt demo terhadap dataset nyata, ground truth diambil
+langsung dari database. "Benar" berarti tool yang tepat dipanggil **dan** jumlah
+bangunan tersorot persis sama dengan hasil query.
+
+| Prompt | Seharusnya | `qwen2.5:7b` | `qwen3.5:9b` |
+|---|---|---|---|
+| Ringkas dataset | `get_dataset_summary` | benar · 19 dtk | benar · 96 dtk |
+| Tinggi di atas 50 m | 6 tersorot | benar · 35 dtk | benar · 65 dtk |
+| Tinggi 10–20 m | 26 tersorot | benar · 116 dtk | benar · 134 dtk |
+| Kos sewa, dibangun >2020 | 21 tersorot | benar · 188 dtk | benar · 242 dtk |
+| Ada berapa ruko | 132 tersorot | benar · 141 dtk | benar · 171 dtk |
+| **Total** | | **5/5 · 499 dtk** | **5/5 · 707 dtk** |
+
+Keduanya menjawab Bahasa Indonesia pada kelima prompt, tidak ada putaran
+perbaikan, dan tidak ada angka yang tidak berasal dari hasil tool.
+
+**Pakai `qwen2.5:7b` sebagai default.** Sama benarnya dengan `qwen3.5:9b` tetapi
+~40% lebih cepat dan 1,9 GB lebih kecil. `qwen3.5` adalah model *reasoning*: ia
+menulis blok `thinking` panjang sebelum menjawab, yang membayar latensi tanpa
+menambah ketepatan pada tugas ini.
+
+Model 3B tidak lagi direkomendasikan: ia gagal menyusun `attributeFilters` yang
+bersarang dan menjawab "tidak ada yang cocok". Jawabannya tetap jujur, tapi
+salah.
+
+> `OLLAMA_CONTEXT_TOKENS` di `apps/api/app/llm.py` menaikkan context Ollama ke
+> 16384. Default Ollama 4096 tidak cukup: prompt sistem + satu hasil tool +
+> blok `thinking` menghabiskannya, dan giliran berakhir tanpa satu karakter pun
+> jawaban. Jangan turunkan nilai ini bila memakai model reasoning.
 
 ## Pengembangan
 
