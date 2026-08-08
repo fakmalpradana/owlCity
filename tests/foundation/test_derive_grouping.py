@@ -1,18 +1,26 @@
-"""Which CityGML features the height deriver treats as one building.
+"""Which CityGML features count as one building.
 
 Two conventions exist in the sources we load: AS 18 A splits a building into
 `<base>_FLOOR` / `_WALL` / `_ROOF`, while pogung-batch2 ships one complete LOD2
 feature per building. Both must group, and neither must swallow the other.
+
+The rule now lives in SQL, in two places that must agree: the height deriver
+groups rows by it, and the 3D Tiles view stamps the same key onto every surface
+so a highlight from chat lands on the right walls and roof. A drift between them
+would show as a selection that colours nothing, which is why this file checks
+both the behaviour and the agreement.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
 
 REPOSITORY = Path(__file__).resolve().parents[2]
+TILES_VIEW = REPOSITORY / "infrastructure" / "database" / "002-geoms4tiles.sql"
 
 
 def load_deriver():
@@ -24,80 +32,37 @@ def load_deriver():
     return module
 
 
-def surfaces(kind: str, z: float) -> str:
-    return f"""<bldg:boundedBy><bldg:{kind}><bldg:lod2MultiSurface>
-      <gml:MultiSurface><gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing>
-        <gml:posList>0 0 {z} 10 0 {z} 10 10 {z} 0 10 {z} 0 0 {z}</gml:posList>
-      </gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember></gml:MultiSurface>
-    </bldg:lod2MultiSurface></bldg:{kind}></bldg:boundedBy>"""
-
-
-def document(members: str) -> str:
-    return f"""<?xml version="1.0" encoding="UTF-8"?>
-<CityModel xmlns="http://www.opengis.net/citygml/2.0"
-           xmlns:gml="http://www.opengis.net/gml"
-           xmlns:bldg="http://www.opengis.net/citygml/building/2.0">
-  <gml:boundedBy><gml:Envelope srsName="EPSG:32749">
-    <gml:lowerCorner>0 0 0</gml:lowerCorner><gml:upperCorner>10 10 9</gml:upperCorner>
-  </gml:Envelope></gml:boundedBy>
-  {members}
-</CityModel>"""
-
-
-def write(tmp_path: Path, members: str) -> Path:
-    path = tmp_path / "sample.gml"
-    path.write_text(document(members))
-    return path
-
-
 @pytest.fixture(scope="module")
 def deriver():
     return load_deriver()
 
 
-def test_split_parts_group_by_shared_name_prefix(deriver, tmp_path: Path) -> None:
-    members = "".join(
-        f"""<cityObjectMember><bldg:Building gml:id="id_{part}">
-              <gml:name>RUMAH_A_{part}</gml:name>
-              {surfaces("GroundSurface", 0) if part == "FLOOR" else ""}
-              {surfaces("RoofSurface", 9) if part == "ROOF" else ""}
-            </bldg:Building></cityObjectMember>"""
-        for part in ("FLOOR", "WALL", "ROOF")
-    )
-
-    groups = deriver.collect(write(tmp_path, members))
-
-    assert list(groups) == ["RUMAH_A"]
-    assert groups["RUMAH_A"]["method"] == "shared_name_prefix"
-    assert set(groups["RUMAH_A"]["parts"]) == {"FLOOR", "WALL", "ROOF"}
-
-
-def test_one_complete_feature_is_its_own_building(deriver, tmp_path: Path) -> None:
-    members = f"""<cityObjectMember><bldg:Building gml:id="id_whole">
-        <gml:name>RM_BO_FT_00_A_430423_9141794</gml:name>
-        <bldg:measuredHeight>9.0</bldg:measuredHeight>
-        {surfaces("GroundSurface", 0)}{surfaces("RoofSurface", 9)}
-      </bldg:Building></cityObjectMember>"""
-
-    groups = deriver.collect(write(tmp_path, members))
-
-    assert list(groups) == ["RM_BO_FT_00_A_430423_9141794"]
-    group = groups["RM_BO_FT_00_A_430423_9141794"]
-    assert group["method"] == "single_feature"
-    assert group["measuredHeights"] == [9.0]
-    ground = min(z for ring in group["ground"] for _, _, z in ring)
-    roof = max(z for ring in group["roof"] for _, _, z in ring)
-    assert roof - ground == 9.0
+@pytest.mark.parametrize(
+    ("name", "base", "is_part"),
+    [
+        ("RM_BO_AS_18_A_701384_9314943_FLOOR", "RM_BO_AS_18_A_701384_9314943", True),
+        ("RM_BO_AS_18_A_701384_9314943_WALL", "RM_BO_AS_18_A_701384_9314943", True),
+        ("RM_BO_AS_18_A_701384_9314943_ROOF", "RM_BO_AS_18_A_701384_9314943", True),
+        # A complete feature keeps its own name and is its own building.
+        ("RM_BO_FT_00_A_430451_9141563", "RM_BO_FT_00_A_430451_9141563", False),
+        # Only a trailing part counts: a name that merely contains the word does not.
+        ("BLOK_ROOF_GARDEN", "BLOK_ROOF_GARDEN", False),
+    ],
+)
+def test_part_suffix_groups_split_features_and_leaves_whole_ones(
+    deriver, name: str, base: str, is_part: bool
+) -> None:
+    pattern = re.compile(deriver.PART_SUFFIX)
+    assert bool(pattern.search(name)) is is_part
+    assert pattern.sub("", name) == base
 
 
-def test_a_feature_without_both_surfaces_is_not_a_building(deriver, tmp_path: Path) -> None:
-    """No ground or no roof means no derivable height, so it must not group."""
-    members = f"""<cityObjectMember><bldg:Building gml:id="id_roof_only">
-        <gml:name>TANPA_LANTAI</gml:name>{surfaces("RoofSurface", 9)}
-      </bldg:Building></cityObjectMember>"""
-
-    assert deriver.collect(write(tmp_path, members)) == {}
+def test_split_parts_of_one_building_collapse_to_a_single_key(deriver) -> None:
+    pattern = re.compile(deriver.PART_SUFFIX)
+    parts = [f"RM_BO_AS_18_A_701384_9314943_{part}" for part in ("FLOOR", "WALL", "ROOF")]
+    assert len({pattern.sub("", part) for part in parts}) == 1
 
 
-def test_every_method_has_a_recorded_reason(deriver) -> None:
-    assert set(deriver.REASONS) == {"shared_name_prefix", "single_feature"}
+def test_the_tiles_view_groups_by_the_same_rule(deriver) -> None:
+    # Same literal in both, or a highlight from chat colours the wrong surfaces.
+    assert f"'{deriver.PART_SUFFIX}'" in TILES_VIEW.read_text(encoding="utf-8")
