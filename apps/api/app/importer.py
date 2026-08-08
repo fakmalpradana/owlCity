@@ -120,10 +120,10 @@ def summary_of(completed: subprocess.CompletedProcess) -> dict[str, Any]:
 
 def run_import(engine: Engine, job_id: UUID, path: Path, display_name: str,
                database_url: str) -> None:
-    """Ingest the file, then derive heights. Reuses the CLI scripts as they are."""
+    """Import into 3DCityDB, then derive heights. Reuses the CLI scripts as they are."""
     try:
         update(engine, job_id, status="running", phase="importing", progress=10,
-               message=f"Membaca {path.name} dan mengisi schema app.")
+               message=f"Mengimpor {path.name} ke 3DCityDB lewat citydb-tool.")
         ingest = run_script("ingest_citygml.py",
                             ["--file", str(path), "--display-name", display_name],
                             database_url)
@@ -146,7 +146,7 @@ def run_import(engine: Engine, job_id: UUID, path: Path, display_name: str,
                dataset_id=dataset_id)
 
         derive = run_script("derive_building_heights.py",
-                            ["--file", str(path), "--source-filename", path.name],
+                            ["--dataset-id", str(dataset_id)],
                             database_url)
         derived = summary_of(derive)
         if derive.returncode != 0:
@@ -159,10 +159,30 @@ def run_import(engine: Engine, job_id: UUID, path: Path, display_name: str,
                            "heightWarning": derive.stderr[-MAX_ERROR_CHARS:]})
             return
 
+        update(engine, job_id, status="running", phase="processing_visuals", progress=80,
+               message=f"{derived.get('buildingsDerived', 0)} bangunan bertinggi, "
+                       "membangun 3D Tiles.",
+               dataset_id=dataset_id)
+
+        tiles = run_script("build_tiles.py", ["--dataset-id", str(dataset_id)], database_url)
+        built = summary_of(tiles)
+        if tiles.returncode != 0:
+            # Without tiles the viewer falls back to extruded footprints, so the
+            # dataset is usable and this is a warning, not a failed import.
+            update(engine, job_id, status="completed", phase="done", progress=100,
+                   message="Dataset terimpor, tetapi 3D Tiles gagal dibangun. "
+                           "Viewer memakai ekstrusi footprint.",
+                   dataset_id=dataset_id,
+                   output={"import": imported, "heights": derived,
+                           "tileWarning": tiles.stderr[-MAX_ERROR_CHARS:]})
+            return
+
         update(engine, job_id, status="completed", phase="done", progress=100,
                message=f"Selesai: {imported.get('objectCount', 0)} objek, "
-                       f"{derived.get('buildingsDerived', 0)} bangunan bertinggi.",
-               dataset_id=dataset_id, output={"import": imported, "heights": derived})
+                       f"{derived.get('buildingsDerived', 0)} bangunan bertinggi, "
+                       f"{built.get('tileCount', 0)} tile.",
+               dataset_id=dataset_id,
+               output={"import": imported, "heights": derived, "tiles": built})
     except Exception as error:  # noqa: BLE001 - a crash here must still close the job
         update(engine, job_id, status="failed", phase="importing", progress=0,
                message="Impor berhenti karena kesalahan tak terduga.",

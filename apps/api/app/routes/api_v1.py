@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -99,6 +102,78 @@ def read_building_footprints(
         raise HTTPException(status_code=404, detail=str(error)) from None
 
 
+TILE_MEDIA_TYPES = {".json": "application/json", ".glb": "model/gltf-binary",
+                    ".subtree": "application/octet-stream", ".b3dm": "application/octet-stream"}
+
+
+@router.get("/datasets/{dataset_id}/tiles/{tile_path:path}")
+def read_tile(
+    dataset_id: str, tile_path: str, request: Request,
+    connection: Connection = Depends(get_reader_connection),
+) -> Response:
+    """Serve one file of a dataset's ready 3D Tiles cache.
+
+    The cache is application-owned and disposable, so the database decides which
+    revision is current and this route only ever reads inside that directory.
+    """
+    try:
+        identifier = UUID(dataset_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Dataset tidak dikenal") from None
+    root_path = connection.execute(
+        text("""SELECT root_path FROM app.visual_cache
+                WHERE dataset_id = :dataset_id AND status = 'ready'"""),
+        {"dataset_id": identifier},
+    ).scalar_one_or_none()
+    if root_path is None:
+        raise HTTPException(status_code=404, detail="Dataset ini belum punya 3D Tiles")
+
+    storage_root = Settings().storage_root.resolve()
+    base = (storage_root / root_path).resolve()
+    target = (base / tile_path).resolve()
+    # A tile path arrives from the browser: it may not climb out of its own cache.
+    if not target.is_relative_to(base) or not target.is_file():
+        raise HTTPException(status_code=404, detail="Berkas tile tidak ditemukan")
+    return Response(
+        content=target.read_bytes(),
+        media_type=TILE_MEDIA_TYPES.get(target.suffix, "application/octet-stream"),
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+@router.delete("/datasets/{dataset_id}")
+def delete_dataset(dataset_id: str, request: Request) -> dict[str, Any]:
+    """Remove a dataset from citydb, from app, and from the tile cache.
+
+    Synchronous and irreversible: re-importing the source file is the only undo.
+    Deleting features is fast because citydb_pkg.delete_feature does it in the
+    database; nothing streams through this process.
+    """
+    try:
+        identifier = UUID(dataset_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail=f"datasetId '{dataset_id}' bukan UUID"
+        ) from None
+    settings = Settings()
+    try:
+        database_url = settings.require_migration_database_url()
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="MIGRATION_DATABASE_URL belum diisi, penghapusan tidak bisa dijalankan",
+        ) from None
+
+    completed = importer.run_script("delete_dataset.py",
+                                    ["--dataset-id", str(identifier)], database_url)
+    if completed.returncode != 0:
+        detail = completed.stderr[-importer.MAX_ERROR_CHARS:]
+        if "not found" in detail:
+            raise HTTPException(status_code=404, detail=f"Dataset {dataset_id} tidak ditemukan")
+        raise HTTPException(status_code=500, detail=f"Penghapusan gagal: {detail}")
+    return importer.summary_of(completed)
+
+
 @router.post("/datasets/import", status_code=202)
 async def import_dataset(
     request: Request,
@@ -168,8 +243,36 @@ class ExportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     dataset_id: str = Field(alias="datasetId")
-    format: Literal["geojson", "cityjson"]
+    format: Literal["geojson", "cityjson", "citygml"]
     building_ids: list[str] | None = Field(default=None, alias="buildingIds", max_length=5000)
+
+
+def export_citygml(dataset_id: UUID, storage_root: Path) -> Response:
+    """The dataset as CityGML, straight out of 3DCityDB via citydb-tool.
+
+    Whole dataset only: the tool filters by lineage, and mapping a selection of
+    logical buildings back to their source gml:id values is a different feature.
+    GeoJSON and CityJSON already cover the selection case.
+    """
+    destination = storage_root / "exports" / str(uuid4()) / f"owlcity-{dataset_id}.gml"
+    completed = subprocess.run(  # noqa: S603 - fixed argument vector, id is a UUID
+        ["bash", str(importer.SCRIPTS / "citydb_export.sh"), "citygml",
+         str(dataset_id), str(destination)],
+        capture_output=True, text=True, check=False,
+    )
+    if completed.returncode != 0 or not destination.is_file():
+        raise HTTPException(
+            status_code=503,
+            detail="Ekspor CityGML gagal dijalankan oleh citydb-tool",
+        )
+    try:
+        return Response(
+            content=destination.read_bytes(),
+            media_type="application/gml+xml",
+            headers={"Content-Disposition": f'attachment; filename="{destination.name}"'},
+        )
+    finally:
+        shutil.rmtree(destination.parent, ignore_errors=True)
 
 
 @router.post("/exports")
@@ -183,6 +286,9 @@ def create_export(
     """
     try:
         dataset_id = tools.dataset_uuid({"datasetId": body.dataset_id})
+        if body.format == "citygml":
+            tools.require_dataset(connection, dataset_id)
+            return export_citygml(dataset_id, Settings().storage_root)
         footprints = tools.building_footprints(connection, dataset_id)
     except tools.ToolError as error:
         raise HTTPException(status_code=404, detail=str(error)) from None

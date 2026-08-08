@@ -132,8 +132,11 @@ SCHEMAS: dict[str, dict[str, Any]] = {
         "additionalProperties": False,
     },
 }
-HEIGHT_GENERATOR = "owlcity-height-deriver/0.1.0"
-LOADER_GENERATOR = "owlcity-citygml-loader/0.1.0"
+# Two writers, two row families in app.building_profile: the indexer owns the
+# attribute rows, the deriver owns the height rows. Both lists keep the
+# retired lxml pipeline's versions so datasets loaded by it stay readable.
+HEIGHT_GENERATORS = ["owlcity-citydb-derive/0.2.0", "owlcity-height-deriver/0.1.0"]
+LOADER_GENERATORS = ["owlcity-citydb-indexer/0.2.0", "owlcity-citygml-loader/0.1.0"]
 # Above this, listing every value costs more than it tells the model.
 MAX_VOCABULARY_VALUES = 12
 NUMERIC_TEXT = r"^-?[0-9]+(\.[0-9]+)?$"
@@ -177,13 +180,21 @@ def require_dataset(connection: Connection, dataset_id: UUID) -> None:
 
 def list_datasets(connection: Connection) -> list[dict[str, Any]]:
     rows = connection.execute(
-        text("""SELECT dataset_id, display_name, source_filename, source_format,
-                source_version, source_crs, object_count, building_count, lod_summary, status
-                FROM app.dataset WHERE archived_at IS NULL ORDER BY created_at""")
+        text("""SELECT d.dataset_id, d.display_name, d.source_filename, d.source_format,
+                d.source_version, d.source_crs, d.storage_crs, d.object_count, d.building_count,
+                d.lod_summary, d.status, d.geometry_source,
+                EXISTS (SELECT 1 FROM app.visual_cache v
+                         WHERE v.dataset_id = d.dataset_id AND v.status = 'ready') AS tiles_ready
+                FROM app.dataset d WHERE d.archived_at IS NULL ORDER BY d.created_at""")
     ).mappings()
     return [
         {
             "datasetId": str(row["dataset_id"]),
+            "geometrySource": row["geometry_source"],
+            "storageCrs": row["storage_crs"],
+            # The viewer branches on this: real 3D Tiles when they exist,
+            # extruded footprints when they do not.
+            "tilesReady": row["tiles_ready"],
             "displayName": row["display_name"],
             "sourceFilename": row["source_filename"],
             "sourceFormat": row["source_format"],
@@ -267,9 +278,9 @@ def attribute_vocabulary(connection: Connection, dataset_id: UUID) -> list[dict[
                        (array_agg(DISTINCT value ORDER BY value))[1 : :sample] AS sample
                 FROM app.building_profile,
                      LATERAL jsonb_each_text(profile -> 'attributes')
-                WHERE dataset_id = :dataset_id AND generator_version = :generator
+                WHERE dataset_id = :dataset_id AND generator_version = ANY(:generators)
                 GROUP BY key ORDER BY key"""),
-        {"dataset_id": dataset_id, "generator": LOADER_GENERATOR,
+        {"dataset_id": dataset_id, "generators": LOADER_GENERATORS,
          "numeric": NUMERIC_TEXT, "sample": MAX_VOCABULARY_VALUES},
     ).mappings()
     vocabulary = []
@@ -373,7 +384,7 @@ def search_buildings(connection: Connection, arguments: dict[str, Any]) -> dict[
                      FROM app.dataset_cityobject AS o
                      LEFT JOIN app.building_profile AS p
                        ON p.dataset_id = o.dataset_id AND p.object_id = o.gml_id
-                      AND p.generator_version = :loader
+                      AND p.generator_version = ANY(:loaders)
                      LEFT JOIN app.logical_building_member AS m
                        ON m.dataset_id = o.dataset_id AND m.cityobject_id = o.cityobject_id
                      WHERE o.dataset_id = :dataset_id
@@ -384,7 +395,7 @@ def search_buildings(connection: Connection, arguments: dict[str, Any]) -> dict[
     rows = connection.execute(
         query,
         {"dataset_id": dataset_id, "name": name_contains, "object_class": object_class,
-         "loader": LOADER_GENERATOR} | attribute_parameters,
+         "loaders": LOADER_GENERATORS} | attribute_parameters,
     ).mappings().all()
     matches = [
         {
@@ -480,20 +491,20 @@ def select_buildings_by_height(connection: Connection, arguments: dict[str, Any]
                     (profile->>'heightM')::double precision AS height_m
                     FROM app.building_profile
                     WHERE dataset_id = :dataset_id
-                      AND generator_version = :generator
+                      AND generator_version = ANY(:generators)
                       AND (CAST(:minimum AS double precision) IS NULL
                            OR (profile->>'heightM')::double precision >= :minimum)
                       AND (CAST(:maximum AS double precision) IS NULL
                            OR (profile->>'heightM')::double precision <= :maximum)
                     ORDER BY height_m DESC""")
-    parameters = {"dataset_id": dataset_id, "generator": HEIGHT_GENERATOR,
+    parameters = {"dataset_id": dataset_id, "generators": HEIGHT_GENERATORS,
                   "minimum": minimum, "maximum": maximum}
     rows = connection.execute(query, parameters).mappings().all()
     if not rows:
         available = connection.execute(
             text("""SELECT count(*) FROM app.building_profile
-                    WHERE dataset_id = :dataset_id AND generator_version = :generator"""),
-            {"dataset_id": dataset_id, "generator": HEIGHT_GENERATOR},
+                    WHERE dataset_id = :dataset_id AND generator_version = ANY(:generators)"""),
+            {"dataset_id": dataset_id, "generators": HEIGHT_GENERATORS},
         ).scalar_one()
         if available == 0:
             raise ToolError(
@@ -522,9 +533,9 @@ def building_footprints(connection: Connection, dataset_id: UUID) -> dict[str, A
     """Footprints and heights for the 3D viewer, centred on the dataset origin."""
     rows = connection.execute(
         text("""SELECT object_id, profile FROM app.building_profile
-                WHERE dataset_id = :dataset_id AND generator_version = :generator
+                WHERE dataset_id = :dataset_id AND generator_version = ANY(:generators)
                 ORDER BY object_id"""),
-        {"dataset_id": dataset_id, "generator": HEIGHT_GENERATOR},
+        {"dataset_id": dataset_id, "generators": HEIGHT_GENERATORS},
     ).mappings().all()
     buildings = []
     xs: list[float] = []
