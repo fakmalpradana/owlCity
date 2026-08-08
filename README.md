@@ -211,6 +211,8 @@ curl -s http://127.0.0.1:8010/api/v1/copilot/providers
 | "Ringkas dataset yang aktif" | `get_dataset_summary` |
 | "Pilih bangunan dengan tinggi di atas 50 meter" | `select_buildings_by_height` |
 | "Bangunan mana yang di bawah 3 meter?" | `select_buildings_by_height` |
+| "Pilih bangunan tertinggi" | `select_buildings_by_height` (`extreme`) |
+| "Pilih 3 bangunan tertinggi" | `select_buildings_by_height` (`extreme`, `count`) |
 | "Cari objek yang namanya mengandung Tangga" | `search_buildings` |
 | "Pilih kos yang berstatus sewa dan dibangun setelah 2020" | `get_dataset_summary` lalu `search_buildings` |
 | "Detail objek dengan gml_id X" | `get_building_details` |

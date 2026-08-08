@@ -42,7 +42,11 @@ DESCRIPTIONS = {
         "'minimal 50 m' -> {minHeightM: 50}. "
         "'di bawah 10 meter', 'kurang dari 10 m', 'lebih rendah dari 10 m', atau "
         "'maksimal 10 m' -> {maxHeightM: 10}. "
-        "'antara 10 dan 20 meter' -> {minHeightM: 10, maxHeightM: 20}."
+        "'antara 10 dan 20 meter' -> {minHeightM: 10, maxHeightM: 20}. "
+        "Untuk superlatif, JANGAN karang angka ambang: "
+        "'bangunan tertinggi', 'yang paling tinggi' -> {extreme: 'tallest'}. "
+        "'bangunan terpendek', 'yang paling rendah' -> {extreme: 'shortest'}. "
+        "'5 bangunan tertinggi' -> {extreme: 'tallest', count: 5}."
     ),
 }
 SCHEMAS: dict[str, dict[str, Any]] = {
@@ -127,6 +131,18 @@ SCHEMAS: dict[str, dict[str, Any]] = {
                                "'kurang dari X', 'lebih rendah dari X', atau 'maksimal X', "
                                "isi X di sini. JANGAN pakai minHeightM untuk kasus ini.",
             },
+            "extreme": {
+                "type": "string",
+                "enum": ["tallest", "shortest"],
+                "description": "Untuk pertanyaan superlatif tanpa angka: 'tertinggi' -> "
+                               "'tallest', 'terpendek' -> 'shortest'. Pakai ini alih-alih "
+                               "menebak minHeightM atau maxHeightM.",
+            },
+            "count": {
+                "type": "integer",
+                "description": "Berapa bangunan teratas yang diambil untuk 'extreme'. "
+                               "Default 1, jadi 'bangunan tertinggi' mengembalikan satu.",
+            },
         },
         "required": ["datasetId"],
         "additionalProperties": False,
@@ -137,6 +153,8 @@ SCHEMAS: dict[str, dict[str, Any]] = {
 # retired lxml pipeline's versions so datasets loaded by it stay readable.
 HEIGHT_GENERATORS = ["owlcity-citydb-derive/0.2.0", "owlcity-height-deriver/0.1.0"]
 LOADER_GENERATORS = ["owlcity-citydb-indexer/0.2.0", "owlcity-citygml-loader/0.1.0"]
+# Above this, listing every value costs more than it tells the model.
+EXTREMES = {"tallest", "shortest"}
 # Above this, listing every value costs more than it tells the model.
 MAX_VOCABULARY_VALUES = 12
 NUMERIC_TEXT = r"^-?[0-9]+(\.[0-9]+)?$"
@@ -480,14 +498,30 @@ def select_buildings_by_height(connection: Connection, arguments: dict[str, Any]
     dataset_id = dataset_uuid(arguments)
     minimum = optional_number(arguments, "minHeightM")
     maximum = optional_number(arguments, "maxHeightM")
-    if minimum is None and maximum is None:
-        raise ToolError("Sebutkan minHeightM atau maxHeightM dalam meter")
+    # "Bangunan tertinggi" is a rank, not a range. Without a way to say so the
+    # model has to invent a threshold, and an invented threshold either selects
+    # the whole city or nothing at all.
+    extreme = arguments.get("extreme")
+    if extreme is not None and extreme not in EXTREMES:
+        raise ToolError(f"extreme harus salah satu dari {sorted(EXTREMES)}, bukan '{extreme}'")
+    count = arguments.get("count")
+    if count is None:
+        count = 1
+    elif not isinstance(count, int) or isinstance(count, bool) or count < 1:
+        raise ToolError(f"count harus bilangan bulat minimal 1, bukan '{count}'")
+    count = min(count, MAX_ROWS)
+    if minimum is None and maximum is None and extreme is None:
+        raise ToolError("Sebutkan minHeightM atau maxHeightM dalam meter, "
+                        "atau extreme untuk pertanyaan 'tertinggi'/'terpendek'")
     if minimum is not None and maximum is not None and minimum > maximum:
         raise ToolError("minHeightM tidak boleh lebih besar dari maxHeightM")
     # Arguments first: they need no database, and telling the model its argument
     # is wrong is more useful than telling it the dataset is missing.
     require_dataset(connection, dataset_id)
-    query = text("""SELECT object_id, profile->>'logicalName' AS logical_name,
+    # Both come from a validated enum and a bound parameter, never from free text.
+    direction = "ASC" if extreme == "shortest" else "DESC"
+    limit = "LIMIT :limit" if extreme is not None else ""
+    query = text(f"""SELECT object_id, profile->>'logicalName' AS logical_name,
                     (profile->>'heightM')::double precision AS height_m
                     FROM app.building_profile
                     WHERE dataset_id = :dataset_id
@@ -496,9 +530,12 @@ def select_buildings_by_height(connection: Connection, arguments: dict[str, Any]
                            OR (profile->>'heightM')::double precision >= :minimum)
                       AND (CAST(:maximum AS double precision) IS NULL
                            OR (profile->>'heightM')::double precision <= :maximum)
-                    ORDER BY height_m DESC""")
+                    ORDER BY height_m {direction}
+                    {limit}""")
     parameters = {"dataset_id": dataset_id, "generators": HEIGHT_GENERATORS,
                   "minimum": minimum, "maximum": maximum}
+    if extreme is not None:
+        parameters["limit"] = count
     rows = connection.execute(query, parameters).mappings().all()
     if not rows:
         available = connection.execute(
@@ -518,14 +555,15 @@ def select_buildings_by_height(connection: Connection, arguments: dict[str, Any]
     ]
     return {
         "datasetId": str(dataset_id),
-        "filter": {"minHeightM": minimum, "maxHeightM": maximum},
+        "filter": {"minHeightM": minimum, "maxHeightM": maximum,
+                   "extreme": extreme, "count": count if extreme else None},
         "matchCount": len(selected),
         "returnedCount": min(len(selected), MAX_ROWS),
         "rowLimit": MAX_ROWS,
         # Every match is highlighted in the viewer; only the first rows are listed.
         "highlightedBuildingIds": [item["buildingId"] for item in selected],
         "buildings": selected[:MAX_ROWS],
-        "heightSource": "max(z RoofSurface) - min(z GroundSurface) dari CityGML sumber",
+        "heightSource": "max(z RoofSurface) - min(z GroundSurface) dari citydb.geometry_data",
     }
 
 

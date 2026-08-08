@@ -53,6 +53,30 @@ def test_height_selection_rejects_inverted_bounds() -> None:
                        "minHeightM": 50, "maxHeightM": 10})
 
 
+def test_height_selection_rejects_an_unknown_extreme() -> None:
+    with pytest.raises(tools.ToolError, match="extreme harus salah satu"):
+        tools.execute(SimpleNamespace(), "select_buildings_by_height",
+                      {"datasetId": "8b1a0e26-0f6c-4a4e-9d0e-1c0f5c2a7d31",
+                       "extreme": "highest"})
+
+
+def test_height_selection_rejects_a_count_below_one() -> None:
+    with pytest.raises(tools.ToolError, match="count harus bilangan bulat"):
+        tools.execute(SimpleNamespace(), "select_buildings_by_height",
+                      {"datasetId": "8b1a0e26-0f6c-4a4e-9d0e-1c0f5c2a7d31",
+                       "extreme": "tallest", "count": 0})
+
+
+def test_the_height_tool_announces_the_superlative_arguments() -> None:
+    # A superlative the model cannot express is a threshold the model invents,
+    # so the contract has to name these or "bangunan tertinggi" guesses again.
+    schema = tools.SCHEMAS["select_buildings_by_height"]["properties"]
+    assert set(schema["extreme"]["enum"]) == {"tallest", "shortest"}
+    assert "count" in schema
+    description = tools.DESCRIPTIONS["select_buildings_by_height"]
+    assert "tertinggi" in description and "terpendek" in description
+
+
 def test_height_selection_rejects_non_numeric_bound() -> None:
     with pytest.raises(tools.ToolError, match="angka dalam meter"):
         tools.execute(SimpleNamespace(), "select_buildings_by_height",
