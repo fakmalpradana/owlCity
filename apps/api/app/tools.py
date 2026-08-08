@@ -159,6 +159,22 @@ def dataset_uuid(arguments: dict[str, Any]) -> UUID:
         raise ToolError(f"datasetId '{raw}' bukan UUID yang valid") from None
 
 
+def require_dataset(connection: Connection, dataset_id: UUID) -> None:
+    """Fail loudly when the dataset does not exist.
+
+    A well-formed UUID for a dataset that is not there used to come back as an
+    empty result, which reads exactly like a real "none matched". Models mistype
+    the 36 character id, so that silence turns into a confident wrong answer.
+    """
+    exists = connection.execute(
+        text("""SELECT 1 FROM app.dataset
+                WHERE dataset_id = :dataset_id AND archived_at IS NULL"""),
+        {"dataset_id": dataset_id},
+    ).first()
+    if exists is None:
+        raise ToolError(f"Dataset {dataset_id} tidak ditemukan")
+
+
 def list_datasets(connection: Connection) -> list[dict[str, Any]]:
     rows = connection.execute(
         text("""SELECT dataset_id, display_name, source_filename, source_format,
@@ -347,6 +363,7 @@ def search_buildings(connection: Connection, arguments: dict[str, Any]) -> dict[
     name_contains = str(arguments.get("nameContains") or "").strip()
     object_class = str(arguments.get("objectClass") or "").strip()
     attribute_sql, attribute_parameters, applied = attribute_conditions(arguments)
+    require_dataset(connection, dataset_id)
     # Every match is selected in the viewer; only the first rows are listed, the
     # same contract select_buildings_by_height already uses.
     query = text(f"""SELECT o.cityobject_id, o.gml_id, o.object_class, o.lod,
@@ -456,6 +473,9 @@ def select_buildings_by_height(connection: Connection, arguments: dict[str, Any]
         raise ToolError("Sebutkan minHeightM atau maxHeightM dalam meter")
     if minimum is not None and maximum is not None and minimum > maximum:
         raise ToolError("minHeightM tidak boleh lebih besar dari maxHeightM")
+    # Arguments first: they need no database, and telling the model its argument
+    # is wrong is more useful than telling it the dataset is missing.
+    require_dataset(connection, dataset_id)
     query = text("""SELECT object_id, profile->>'logicalName' AS logical_name,
                     (profile->>'heightM')::double precision AS height_m
                     FROM app.building_profile

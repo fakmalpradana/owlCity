@@ -212,6 +212,24 @@ def test_narrating_a_second_uncalled_tool_still_counts() -> None:
     assert api_v1.narrates_a_tool(narration, {"search_buildings"})
 
 
+def test_a_missing_dataset_is_an_error_not_an_empty_result() -> None:
+    """A mistyped-but-valid UUID must not read like a genuine "none matched"."""
+    class NoRows:
+        def execute(self, *_: object, **__: object) -> NoRows:
+            return self
+
+        def first(self) -> None:
+            return None
+
+    for name, arguments in [
+        ("search_buildings", {}),
+        ("select_buildings_by_height", {"minHeightM": 10}),
+    ]:
+        with pytest.raises(tools.ToolError, match="tidak ditemukan"):
+            tools.execute(NoRows(), name,
+                          {"datasetId": "8b1a0e26-0f6c-4a4e-9d0e-1c0f5c2a7d31"} | arguments)
+
+
 def test_attribute_filters_reject_malformed_input() -> None:
     dataset = {"datasetId": "8b1a0e26-0f6c-4a4e-9d0e-1c0f5c2a7d31"}
     for arguments, expected in [
