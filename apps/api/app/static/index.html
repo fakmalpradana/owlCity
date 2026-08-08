@@ -220,7 +220,8 @@ async function startImport() {
       await new Promise((resume) => setTimeout(resume, 1500));
       const job = await (await fetch(`/api/v1/jobs/${started.jobId}`)).json();
       el("importStatus").textContent = t("importRunning")(job.phase, job.message);
-      if (job.status === "failed") throw new Error(job.error?.detail ?? job.message);
+      // job.message is written for a human; error.detail is the raw driver text.
+      if (job.status === "failed") throw new Error(job.message);
       if (job.status === "completed") {
         await loadDatasets();
         if (job.datasetId) el("dataset").value = job.datasetId;

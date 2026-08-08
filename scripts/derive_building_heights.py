@@ -33,6 +33,12 @@ GML = "http://www.opengis.net/gml"
 BLDG = "http://www.opengis.net/citygml/building/2.0"
 GENERATOR_VERSION = "owlcity-height-deriver/0.1.0"
 HEIGHT_TOLERANCE_M = 0.5
+REASONS = {
+    "shared_name_prefix": "FLOOR, WALL, and ROOF features that share a gml:name prefix "
+                          "are one building.",
+    "single_feature": "One CityGML feature that already carries both a GroundSurface and "
+                      "a RoofSurface is one building.",
+}
 
 
 def rings_of(element: etree._Element) -> list[list[tuple[float, float, float]]]:
@@ -65,10 +71,16 @@ def collect(path: Path) -> dict[str, dict[str, Any]]:
         name_element = feature.find(f"{{{GML}}}name")
         name = (name_element.text or "").strip() if name_element is not None else ""
         base, _, part = name.rpartition("_")
-        if not base or part not in {"FLOOR", "WALL", "ROOF"}:
+        if base and part in {"FLOOR", "WALL", "ROOF"}:
+            method = "shared_name_prefix"
+        elif name and surfaces_of(feature, "GroundSurface") and surfaces_of(feature, "RoofSurface"):
+            # Some sources ship one complete LOD2 feature per building instead of
+            # splitting it into FLOOR/WALL/ROOF. That feature is its own building.
+            base, part, method = name, "WHOLE", "single_feature"
+        else:
             member.clear()
             continue
-        group = groups.setdefault(base, {"parts": {}, "measuredHeights": []})
+        group = groups.setdefault(base, {"parts": {}, "measuredHeights": [], "method": method})
         group["parts"][part] = feature.get(f"{{{GML}}}id")
         measured = measured_height_of(feature)
         if measured is not None:
@@ -128,6 +140,7 @@ def main() -> int:
     member_rows: list[dict[str, Any]] = []
     profile_rows: list[dict[str, Any]] = []
     incomplete: list[str] = []
+    inverted: list[str] = []
     disagreements = 0
 
     for base, group in sorted(groups.items()):
@@ -139,6 +152,11 @@ def main() -> int:
         ground_z = min(z for ring in ground_rings for _, _, z in ring)
         roof_z = max(z for ring in roof_rings for _, _, z in ring)
         height = round(roof_z - ground_z, 3)
+        if height <= 0:
+            # The source labelled this roof below its own ground. Extruding it
+            # would draw an inside-out box, so record it instead of guessing.
+            inverted.append(base)
+            continue
         footprint = max(ground_rings, key=len)
         measured = group["measuredHeights"]
         measured_max = max(measured) if measured else None
@@ -156,9 +174,8 @@ def main() -> int:
         box = polygon_wkt(footprint, ground_z, transformer)
         logical_rows.append({
             "dataset_id": dataset["dataset_id"], "logical_id": logical_id,
-            "logical_name": base, "method": "shared_name_prefix",
-            "reason": "FLOOR, WALL, and ROOF features that share a gml:name prefix "
-                      "are one building.",
+            "logical_name": base, "method": group["method"],
+            "reason": REASONS[group["method"]],
             "extent": json.dumps(extent), "box": box,
             "provenance": json.dumps({
                 "sourceFilename": path.name,
@@ -202,8 +219,11 @@ def main() -> int:
 
     with engine.begin() as connection:
         connection.execute(
+            # Only the methods this script owns; a logical building recorded by the
+            # loader (method 'single_file') is not ours to remove.
             text("""DELETE FROM app.logical_building
-                    WHERE dataset_id = :dataset_id AND method = 'shared_name_prefix'"""),
+                    WHERE dataset_id = :dataset_id
+                      AND method IN ('shared_name_prefix', 'single_feature')"""),
             {"dataset_id": dataset["dataset_id"]},
         )
         connection.execute(
@@ -238,6 +258,7 @@ def main() -> int:
         "datasetId": str(dataset["dataset_id"]),
         "buildingsDerived": len(profile_rows),
         "incompleteGroups": incomplete,
+        "invertedGroups": inverted,
         "measuredHeightDisagreements": disagreements,
         "heightToleranceM": HEIGHT_TOLERANCE_M,
         "minHeightM": min(heights) if heights else None,
