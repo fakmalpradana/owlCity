@@ -56,7 +56,14 @@ SCHEMAS: dict[str, dict[str, Any]] = {
         "type": "object",
         "properties": {
             "datasetId": {"type": "string", "description": "UUID dataset"},
-            "nameContains": {"type": "string", "description": "potongan nama objek"},
+            "nameContains": {
+                "type": "string",
+                "description": "Potongan nama objek (gml:name), yang biasanya berupa kode "
+                               "seperti 'RM_BO_FT_00_A_430839_9141191' atau 'Tangga'. "
+                               "JANGAN isi dengan kata sifat/jenis seperti 'kos' atau 'ruko' "
+                               "— itu nilai atribut, taruh di attributeFilters. Mengisi "
+                               "keduanya mempersempit hasil menjadi kosong.",
+            },
             "objectClass": {"type": "string",
                             "description": "misal Building atau GenericCityObject"},
             "attributeFilters": {

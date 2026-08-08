@@ -20,6 +20,8 @@ from typing import Any
 
 import httpx
 
+# Enough for the system prompt, one tool result, and a reasoning model's thinking.
+OLLAMA_CONTEXT_TOKENS = 16384
 SYSTEM_PROMPT = (
     "Anda adalah OwlCity Copilot, asisten untuk platform digital twin 3D berbasis "
     "standar CityGML/3DCityDB.\n"
@@ -151,7 +153,10 @@ async def ollama_chat(
         "messages": ollama_messages(history, dataset_id),
         "tools": ollama_tools(specifications),
         "stream": True,
-        "options": {"temperature": 0},
+        # Ollama defaults to a 4096 token context. One tool result plus a
+        # reasoning model's thinking exhausts that before the answer is written,
+        # and the turn ends with no text at all. Ask for room explicitly.
+        "options": {"temperature": 0, "num_ctx": OLLAMA_CONTEXT_TOKENS},
     }
     calls: list[dict[str, Any]] = []
     try:
