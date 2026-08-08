@@ -22,8 +22,9 @@ memahami maksud pertanyaan dan memilih alat yang tepat.
    argumen JSON-nya, misalnya `select_buildings_by_height` dengan
    `{minHeightM: 50}`. Model tidak punya akses ke SQL, kredensial, maupun file
    CityGML mentah.
-3. **Basis data kota** menjalankan query itu di atas schema `app` (PostGIS)
-   dengan peran database read-only. Batas jumlah baris ditentukan server, bukan
+3. **Basis data kota** menjalankan query itu di atas schema `app` (PostGIS),
+   indeks dan angka turunan di atas model kota di schema `citydb`, dengan peran
+   database read-only. Batas jumlah baris ditentukan server, bukan
    oleh model.
 4. **LLM menyusun jawaban** hanya dari hasil tool tadi. Prompt sistem melarang
    mengarang nilai dan mewajibkan menyebut sumber angkanya.
@@ -46,6 +47,11 @@ tersorot:
 
 ![Seleksi bangunan 10-20 meter](docs/image/copilot-select-10-to-20m.png)
 
+> Kedua tangkapan layar ini dibuat sebelum jalur 3D Tiles masuk, jadi bangunan
+> yang terlihat masih footprint yang diekstrusi. Angka dan jumlah yang tersorot
+> tidak berubah: keduanya masih 6 dan 26 setelah tinggi diturunkan dari
+> geometri di basis data.
+
 ## Yang sudah berjalan di v0.1
 
 - **Dua provider LLM**, dipilih eksplisit, tanpa fallback diam-diam:
@@ -56,13 +62,17 @@ tersorot:
   menyaring berdasarkan atribut CityGML dan ikut menyorot hasilnya di viewer;
   nama atribut yang tersedia diumumkan lewat `attributeVocabulary` pada
   `get_dataset_summary`, supaya model tidak menebak nama field.
-- **Loader CityGML** yang membaca file sumber tanpa mengubahnya dan mengisi
-  schema `app`: dataset, city object, statistik, logical building, profil objek.
-- **Penurunan tinggi bangunan** dari boundary surface CityGML
+- **Impor lewat `citydb-tool` resmi** (1.3.2): fitur dan geometrinya masuk ke
+  schema `citydb` 3DCityDB v5. Schema `app` hanya memegang identitas dataset,
+  indeks objek, dan statistik — bukan salinan kedua dari model kota.
+- **Penurunan tinggi bangunan** lewat PostGIS di atas `citydb.geometry_data`
   (`max(z RoofSurface) - min(z GroundSurface)`), divalidasi silang dengan
-  `bldg:measuredHeight`.
-- **Viewer 3D** tanpa build step: footprint diekstrusi setinggi bangunan, orbit,
-  zoom, klik untuk memilih, dan penyorotan dari hasil tool LLM.
+  `bldg:measuredHeight` yang ikut terimpor.
+- **3D Tiles 1.1** dibangun dengan pg2b3dm langsung dari basis data, dicatat di
+  `app.visual_cache`, dan disajikan lewat API.
+- **Viewer 3D** tanpa build step: merender permukaan LOD2/LOD3 asli dari tiles,
+  orbit, zoom, klik untuk memilih, dan penyorotan per bangunan dari hasil tool
+  LLM. Dataset tanpa tiles jatuh ke ekstrusi footprint.
 - **UI dwibahasa** Indonesia/English. Bahasa antarmuka tidak mengubah bahasa
   prompt sistem Copilot, yang selalu Bahasa Indonesia.
 - **Streaming SSE** dengan urutan event deterministik:
@@ -71,14 +81,19 @@ tersorot:
   lalu dataset baru langsung terpilih. Menjalankan skrip loader yang sama dengan
   jalur CLI.
 - **Ekspor** seleksi atau seluruh dataset ke GeoJSON (WGS84, siap dibuka di QGIS)
-  dan CityJSON 1.1 (solid LOD1 hasil ekstrusi footprint, pada CRS sumber).
+  dan CityJSON 1.1 (solid LOD1 hasil ekstrusi footprint, pada CRS simpan), serta
+  **CityGML penuh lewat `citydb-tool export`** — geometri asli, bukan ekstrusi.
 
 Data yang dipakai pada demo:
 
-| Dataset | Objek | Bangunan | LOD | CRS sumber |
-|---|---|---|---|---|
-| DTETI UGM — `lod3_DTETI1.gml` | 1722 | — | LOD3 | EPSG:32749 |
-| AS 18 A — `lod2_AS_18_A.gml` | 450 | 150 logis | LOD2 | EPSG:32748 |
+| Dataset | Objek | Bangunan | LOD | CRS sumber | CRS simpan |
+|---|---|---|---|---|---|
+| DTETI UGM — `lod3_DTETI1.gml` | 1722 | — | LOD3 | EPSG:32749 | EPSG:32749 |
+| AS 18 A — `lod2_AS_18_A.gml` | 900 | 150 logis | LOD2 | EPSG:32748 | EPSG:32749 |
+| Pogung Batch 2 — `pogung-batch2.gml` | 3000 | 755 | LOD2 | EPSG:32749 | EPSG:32749 |
+
+Kolom "Bangunan" menghitung bangunan logis: AS 18 A memecah tiap bangunan nyata
+menjadi tiga fitur `_FLOOR`/`_WALL`/`_ROOF`, dan ketiganya digabung kembali.
 
 ## Instalasi
 
@@ -125,17 +140,44 @@ Data yang dipakai pada demo:
    MIGRATION_DATABASE_URL="postgresql+psycopg://postgres:<password>@127.0.0.1:5432/citydb" python3 -m alembic upgrade head
    ```
 
-5. **Muat data CityGML Anda**
+5. **Ambil image citydb-tool dan pg2b3dm**
+
+   ```bash
+   docker compose --profile tools pull citydb-tool
+   ```
+
+   ```bash
+   docker pull geodan/pg2b3dm:latest
+   ```
+
+6. **Muat data CityGML Anda**
+
+   Impor lewat UI menjalankan ketiga langkah di bawah secara berurutan. Lewat
+   CLI, jalankan satu per satu:
 
    ```bash
    MIGRATION_DATABASE_URL="postgresql+psycopg://postgres:<password>@127.0.0.1:5432/citydb" python3 scripts/ingest_citygml.py --file /path/ke/data.gml --display-name "Nama Dataset"
    ```
 
-   Bila sumbernya memisahkan bangunan menjadi feature `_FLOOR`, `_WALL`, dan
-   `_ROOF` yang berbagi prefiks nama, turunkan tingginya:
+   Itu mereproyeksi bila perlu, menjalankan `citydb-tool import citygml` dengan
+   `--lineage <dataset id>`, lalu mengisi indeks di schema `app`. Tinggi dan
+   footprint diturunkan dari geometri yang baru masuk:
 
    ```bash
-   MIGRATION_DATABASE_URL="postgresql+psycopg://postgres:<password>@127.0.0.1:5432/citydb" python3 scripts/derive_building_heights.py --file /path/ke/data.gml --source-filename data.gml
+   MIGRATION_DATABASE_URL="postgresql+psycopg://postgres:<password>@127.0.0.1:5432/citydb" python3 scripts/derive_building_heights.py --dataset-id <dataset id>
+   ```
+
+   Terakhir, bangun 3D Tiles supaya viewer menampilkan mesh asli:
+
+   ```bash
+   MIGRATION_DATABASE_URL="postgresql+psycopg://postgres:<password>@127.0.0.1:5432/citydb" python3 scripts/build_tiles.py --dataset-id <dataset id>
+   ```
+
+   Untuk mengimpor ulang, hapus dulu dataset lamanya. Ini menghapus fitur di
+   `citydb` lewat `citydb_pkg.delete_feature`, baris di `app`, dan cache tiles:
+
+   ```bash
+   MIGRATION_DATABASE_URL="postgresql+psycopg://postgres:<password>@127.0.0.1:5432/citydb" python3 scripts/delete_dataset.py --dataset-id <dataset id>
    ```
 
 Langkah lengkap beserta hasil yang teramati ada di
@@ -196,8 +238,10 @@ yang sudah dibatasi — bukan CityGML mentah atau kredensial database.
 | `GET /api/v1/datasets/{id}/objects/{gmlId}` | detail satu objek kota |
 | `GET /api/v1/datasets/{id}/buildings` | footprint dan tinggi untuk viewer |
 | `POST /api/v1/datasets/import` | unggah `.gml`, jalankan impor, kembalikan `jobId` |
+| `DELETE /api/v1/datasets/{id}` | hapus dataset: fitur di `citydb`, baris di `app`, dan cache tiles |
 | `GET /api/v1/jobs/{jobId}` | status impor yang sedang berjalan |
-| `POST /api/v1/exports` | ekspor seleksi/dataset ke GeoJSON atau CityJSON |
+| `GET /api/v1/datasets/{id}/tiles/{path}` | 3D Tiles dataset (`tiles.json`, `tileset.json`, `content/*.glb`) |
+| `POST /api/v1/exports` | ekspor seleksi/dataset ke GeoJSON, CityJSON, atau CityGML |
 | `GET /api/v1/copilot/providers` | status provider LLM |
 | `POST /api/v1/copilot/chat` | percakapan Copilot sebagai SSE |
 
@@ -207,16 +251,31 @@ Ini yang **belum** ada, supaya tidak ada yang salah paham:
 
 | Item | Status |
 |---|---|
-| Image 3DCityDB resmi | belum dibuild; demo memakai `postgis/postgis:16-3.4` dengan schema `citydb`/`citydb_pkg` kosong sebagai shim |
-| Import geometry via `citydb-tool` | belum; loader hanya memuat metadata, `findings.geometryImported = false` |
-| Viewer produksi (Next.js, 3D Tiles) | belum; viewer v0.1 adalah footprint yang diekstrusi di halaman statis, bukan mesh LOD2/LOD3 asli |
+| Viewer Next.js | belum; viewer tetap halaman statis, tetapi kini merender mesh 3D Tiles, bukan ekstrusi |
+| Streaming tile per geometric error | belum; seluruh tile dimuat sekaligus. Cukup untuk 1–4 tile per dataset, bukan untuk kota penuh |
+| Ekspor CityGML per seleksi | belum; ekspor CityGML selalu satu dataset penuh. Seleksi tersedia di GeoJSON dan CityJSON |
 | Persistensi percakapan ke database | belum; riwayat chat dipegang browser meski tabelnya sudah ada |
-| Ekspor CityGML | belum; butuh `citydb-tool`. GeoJSON dan CityJSON sudah ada |
+| Tekstur dan appearance | belum dirender; tiles memakai warna datar |
 
-Catatan teknis lain: tinggi bangunan bersifat relatif terhadap bidang tanah
-model karena sumber yang diuji tidak menyimpan elevasi absolut. Model kecil
-sesekali menjelaskan tool alih-alih memanggilnya; server menangani ini dengan
-satu putaran perbaikan yang terlihat di UI.
+Catatan teknis lain:
+
+- **Tinggi bersifat relatif** terhadap bidang tanah model karena sumber yang
+  diuji tidak menyimpan elevasi absolut. Dua bangunan di Pogung punya
+  RoofSurface di bawah GroundSurface-nya sendiri; keduanya ditandai
+  `heightSuspect` dan tidak "diperbaiki" diam-diam.
+- **Satu basis data, satu CRS.** `citydb-tool` mengimpor koordinat apa adanya
+  dan sebuah instance 3DCityDB hanya punya satu SRID, jadi basis data dibuat
+  di EPSG:32749. Sumber di zona lain direproyeksi dulu oleh
+  `scripts/reproject_citygml.py`. Untuk AS 18 A (zona 48) faktor skala
+  horizontalnya 1,002235 — melar ~0,22% — dan angka itu dicatat di
+  `findings.horizontalScaleFactor`, bukan disembunyikan. Nilai Z tidak
+  direproyeksi, jadi tinggi tetap tepat.
+- **Dataset legacy tetap terbaca.** Dataset yang dimuat loader lxml lama
+  ditandai `geometry_source = 'legacy-lxml'`, tidak punya geometri di `citydb`,
+  dan ditampilkan viewer sebagai ekstrusi footprint. Tool Copilot menerima
+  generator versi lama maupun baru, jadi keduanya bisa ditanyai.
+- Model kecil sesekali menjelaskan tool alih-alih memanggilnya; server
+  menangani ini dengan satu putaran perbaikan yang terlihat di UI.
 
 ### Pilihan model lokal
 
@@ -270,7 +329,8 @@ Struktur singkat:
 ```text
 apps/api/app/        FastAPI: tools, adapter LLM, route, UI statis + viewer
 apps/worker/         worker job durable
-scripts/             loader CityGML, penurunan tinggi, skrip demo
+scripts/             impor citydb-tool, reproyeksi, penurunan tinggi, 3D Tiles
+infrastructure/      build image 3DCityDB, peran database, view tiles
 docs/                arsitektur, rencana, runbook demo
 tests/               kontrak fondasi
 ```
