@@ -241,9 +241,15 @@ async def read_providers(request: Request) -> dict[str, Any]:
     }
 
 
-def narrates_a_tool(text: str) -> bool:
-    """True when the model wrote about a tool instead of calling it."""
-    return any(name in text for name in tools.SCHEMAS)
+def narrates_a_tool(text: str, already_ran: set[str] | None = None) -> bool:
+    """True when the model wrote about a tool it has not actually called.
+
+    Naming a tool that did run is a legitimate citation. Naming one that did not
+    is the model describing work it never did, and the numbers that follow such a
+    sentence are invented — which is exactly what this whole design exists to
+    prevent. So the check is per tool, and stays armed for the whole turn.
+    """
+    return any(name in text for name in tools.SCHEMAS if name not in (already_ran or set()))
 
 
 def sse(event: str, payload: dict[str, Any]) -> str:
@@ -286,7 +292,7 @@ async def turn_events(request: Request, body: ChatRequest) -> AsyncIterator[str]
     ]
     yield sse("start", {"provider": body.provider, "model": model})
     repaired = False
-    tool_ran = False
+    ran: set[str] = set()
     try:
         async with httpx.AsyncClient() as client:
             for round_index in range(MAX_TOOL_ROUNDS):
@@ -301,9 +307,7 @@ async def turn_events(request: Request, body: ChatRequest) -> AsyncIterator[str]
                         calls = frame["toolCalls"]
                 if not calls:
                     narration = "".join(answer)
-                    # Once a tool has run, prose naming that tool is a legitimate
-                    # answer citing its source, not a narrated non-call.
-                    if not tool_ran and not repaired and narrates_a_tool(narration):
+                    if not repaired and narrates_a_tool(narration, ran):
                         # Small models sometimes describe the call instead of making
                         # it. Ask once, visibly, rather than passing the narration
                         # off as a real answer.
@@ -319,7 +323,8 @@ async def turn_events(request: Request, body: ChatRequest) -> AsyncIterator[str]
                 for call in calls:
                     yield sse("toolCall", {"name": call["name"], "arguments": call["arguments"]})
                     result = await run_in_threadpool(engine_tool, engine, call, body.dataset_id)
-                    tool_ran = tool_ran or "error" not in result
+                    if "error" not in result:
+                        ran.add(call["name"])
                     yield sse("toolResult", {"name": call["name"], "result": result})
                     history.append({"role": "tool", "name": call["name"],
                                     "content": json.dumps(result, ensure_ascii=False)})

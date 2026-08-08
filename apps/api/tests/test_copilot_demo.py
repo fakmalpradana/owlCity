@@ -196,6 +196,61 @@ def test_narrates_a_tool_ignores_ordinary_answers() -> None:
     assert not api_v1.narrates_a_tool("Ada 42 bangunan di atas 10 meter.")
 
 
+def test_citing_a_tool_that_ran_is_not_narration() -> None:
+    assert not api_v1.narrates_a_tool(
+        "Menurut search_buildings ada 21 kos.", {"search_buildings"}
+    )
+
+
+def test_narrating_a_second_uncalled_tool_still_counts() -> None:
+    """The failure that shipped: one tool ran, so a made-up second one went unchecked."""
+    narration = (
+        "Kami menemukan 25 objek dengan search_buildings. Mari saya gunakan "
+        "get_building_details untuk 10 objek: gmlId ..., ObjectStatus RENTED."
+    )
+
+    assert api_v1.narrates_a_tool(narration, {"search_buildings"})
+
+
+def test_attribute_filters_reject_malformed_input() -> None:
+    dataset = {"datasetId": "8b1a0e26-0f6c-4a4e-9d0e-1c0f5c2a7d31"}
+    for arguments, expected in [
+        ({"attributeFilters": "kos"}, "daftar"),
+        ({"attributeFilters": [{"name": "peruntukan"}]}, "terisi"),
+        ({"attributeFilters": [{"nama": "peruntukan", "value": "kos"}]}, "tidak dikenal"),
+        ({"minValue": 2021}, "numericAttributeName"),
+        ({"numericAttributeName": "tahunDibuat", "minValue": 2025, "maxValue": 2020},
+         "lebih besar"),
+    ]:
+        with pytest.raises(tools.ToolError, match=expected):
+            tools.attribute_conditions(dataset | arguments)
+
+
+def test_attribute_filters_are_parameterised_not_interpolated() -> None:
+    """Values must never reach the SQL text; only bind names do."""
+    sql, parameters, _ = tools.attribute_conditions(
+        {"attributeFilters": [{"name": "nama_pemilik", "value": "'; DROP TABLE app.dataset; --"}]}
+    )
+
+    assert "DROP TABLE" not in sql
+    assert parameters["attribute_value_0"] == "'; DROP TABLE app.dataset; --"
+
+
+def test_every_attribute_filter_must_hold() -> None:
+    sql, parameters, applied = tools.attribute_conditions(
+        {"attributeFilters": [{"name": "peruntukan", "value": "kos"},
+                              {"name": "statusKepemilikan", "value": "sewa"}]}
+    )
+
+    assert sql.count(" AND ") == 2
+    assert parameters["attribute_name_0"] == "peruntukan"
+    assert parameters["attribute_name_1"] == "statusKepemilikan"
+    assert applied["attributeFilters"] == [
+        {"name": "peruntukan", "value": "kos"},
+        {"name": "statusKepemilikan", "value": "sewa"},
+    ]
+
+
 def test_engine_tool_supplies_the_active_dataset_when_the_model_omits_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

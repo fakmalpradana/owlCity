@@ -52,7 +52,10 @@ tersorot:
   Qwen lokal (`qwen2.5:3b` via Ollama) dan Gemini (`gemini-flash-latest`).
   Status tiap provider terlihat di UI.
 - **Empat tool read-only**: `get_dataset_summary`, `search_buildings`,
-  `get_building_details`, `select_buildings_by_height`.
+  `get_building_details`, `select_buildings_by_height`. `search_buildings` bisa
+  menyaring berdasarkan atribut CityGML dan ikut menyorot hasilnya di viewer;
+  nama atribut yang tersedia diumumkan lewat `attributeVocabulary` pada
+  `get_dataset_summary`, supaya model tidak menebak nama field.
 - **Loader CityGML** yang membaca file sumber tanpa mengubahnya dan mengisi
   schema `app`: dataset, city object, statistik, logical building, profil objek.
 - **Penurunan tinggi bangunan** dari boundary surface CityGML
@@ -167,6 +170,7 @@ curl -s http://127.0.0.1:8010/api/v1/copilot/providers
 | "Pilih bangunan dengan tinggi di atas 50 meter" | `select_buildings_by_height` |
 | "Bangunan mana yang di bawah 3 meter?" | `select_buildings_by_height` |
 | "Cari objek yang namanya mengandung Tangga" | `search_buildings` |
+| "Pilih kos yang berstatus sewa dan dibangun setelah 2020" | `get_dataset_summary` lalu `search_buildings` |
 | "Detail objek dengan gml_id X" | `get_building_details` |
 
 ### Mengaktifkan Gemini
@@ -213,6 +217,14 @@ Catatan teknis lain: tinggi bangunan bersifat relatif terhadap bidang tanah
 model karena sumber yang diuji tidak menyimpan elevasi absolut. Model lokal
 `qwen2.5:3b` sesekali menjelaskan tool alih-alih memanggilnya; server menangani
 ini dengan satu putaran perbaikan yang terlihat di UI.
+
+**Pertanyaan atribut butuh model yang lebih besar.** `search_buildings` menerima
+`attributeFilters` berupa daftar objek, dan `qwen2.5:3b` konsisten gagal
+menyusunnya — ia menaruh atribut angka di filter teks lalu menjawab "tidak ada
+yang cocok". Jawabannya tetap jujur (tidak ada angka karangan), tapi salah.
+Untuk pertanyaan seperti *"pilih kos yang berstatus sewa dan dibangun setelah
+2020"*, pakai Gemini atau setel `OLLAMA_MODEL=qwen2.5:7b`; keduanya memanggil
+tool dengan benar sekali jalan.
 
 ## Pengembangan
 

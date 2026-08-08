@@ -20,8 +20,16 @@ DESCRIPTIONS = {
         "sebaran level of detail (LOD), sebaran kelas objek, CRS sumber, dan extent."
     ),
     "search_buildings": (
-        "Cari objek kota di dalam dataset berdasarkan potongan nama atau kelas objek. "
-        f"Maksimal {MAX_ROWS} baris dikembalikan."
+        "Cari objek kota berdasarkan potongan nama, kelas objek, dan/atau nilai atribut, "
+        "lalu sorot hasilnya di viewer 3D. Gunakan tool ini untuk pertanyaan tentang "
+        "atribut, misalnya 'kos yang berstatus sewa dan dibangun setelah 2020' -> "
+        "{attributeFilters: [{name: 'peruntukan', value: 'kos'}, "
+        "{name: 'statusKepemilikan', value: 'sewa'}], "
+        "numericAttributeName: 'tahunDibuat', minValue: 2021}. "
+        "Nama atribut TIDAK boleh ditebak: panggil get_dataset_summary lebih dulu dan "
+        "pakai persis nama serta nilai yang ada di attributeVocabulary. "
+        f"Semua yang cocok ikut tersorot; hanya {MAX_ROWS} baris pertama yang dirinci, "
+        "dan matchCount adalah jumlah yang sebenarnya."
     ),
     "get_building_details": (
         "Ambil detail satu objek kota berdasarkan gml_id, termasuk atribut generik "
@@ -51,6 +59,38 @@ SCHEMAS: dict[str, dict[str, Any]] = {
             "nameContains": {"type": "string", "description": "potongan nama objek"},
             "objectClass": {"type": "string",
                             "description": "misal Building atau GenericCityObject"},
+            "attributeFilters": {
+                "type": "array",
+                "description": "Syarat atribut teks yang HARUS terpenuhi semuanya. Nama dan "
+                               "nilai wajib persis seperti attributeVocabulary dari "
+                               "get_dataset_summary, jangan ditebak. Contoh untuk 'kos yang "
+                               "disewakan': [{name: 'peruntukan', value: 'kos'}, "
+                               "{name: 'statusKepemilikan', value: 'sewa'}].",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "nama atribut"},
+                        "value": {"type": "string", "description": "nilai yang dicari"},
+                    },
+                    "required": ["name", "value"],
+                    "additionalProperties": False,
+                },
+            },
+            "numericAttributeName": {
+                "type": "string",
+                "description": "Nama atribut angka yang dibatasi minValue/maxValue. "
+                               "Contoh: tahunDibuat.",
+            },
+            "minValue": {
+                "type": "number",
+                "description": "Batas BAWAH numericAttributeName. 'setelah 2020' berarti "
+                               "minValue 2021; 'mulai 2020' berarti minValue 2020.",
+            },
+            "maxValue": {
+                "type": "number",
+                "description": "Batas ATAS numericAttributeName. 'sebelum 2020' berarti "
+                               "maxValue 2019.",
+            },
         },
         "required": ["datasetId"],
         "additionalProperties": False,
@@ -86,6 +126,10 @@ SCHEMAS: dict[str, dict[str, Any]] = {
     },
 }
 HEIGHT_GENERATOR = "owlcity-height-deriver/0.1.0"
+LOADER_GENERATOR = "owlcity-citygml-loader/0.1.0"
+# Above this, listing every value costs more than it tells the model.
+MAX_VOCABULARY_VALUES = 12
+NUMERIC_TEXT = r"^-?[0-9]+(\.[0-9]+)?$"
 
 
 class ToolError(Exception):
@@ -170,24 +214,145 @@ def get_dataset_summary(connection: Connection, arguments: dict[str, Any]) -> di
             {"logicalId": item["logical_id"], "logicalName": item["logical_name"]}
             for item in logical
         ],
+        "attributeVocabulary": attribute_vocabulary(connection, dataset_id),
     }
+
+
+def attribute_vocabulary(connection: Connection, dataset_id: UUID) -> list[dict[str, Any]]:
+    """The attribute names and values this dataset really has.
+
+    Without this the model guesses field names, and a guess that looks plausible
+    is indistinguishable from a fact in the answer it writes.
+    """
+    rows = connection.execute(
+        text("""SELECT key AS name,
+                       count(*) AS present,
+                       count(DISTINCT value) AS distinct_values,
+                       min(value) FILTER (WHERE value ~ :numeric) AS lowest,
+                       max(value) FILTER (WHERE value ~ :numeric) AS highest,
+                       count(*) FILTER (WHERE value ~ :numeric) AS numeric_values,
+                       -- Spaces matter: "[1::sample]" would parse as a cast.
+                       (array_agg(DISTINCT value ORDER BY value))[1 : :sample] AS sample
+                FROM app.building_profile,
+                     LATERAL jsonb_each_text(profile -> 'attributes')
+                WHERE dataset_id = :dataset_id AND generator_version = :generator
+                GROUP BY key ORDER BY key"""),
+        {"dataset_id": dataset_id, "generator": LOADER_GENERATOR,
+         "numeric": NUMERIC_TEXT, "sample": MAX_VOCABULARY_VALUES},
+    ).mappings()
+    vocabulary = []
+    for row in rows:
+        numeric = row["numeric_values"] == row["present"] and row["present"] > 0
+        entry: dict[str, Any] = {
+            "name": row["name"],
+            "kind": "number" if numeric else "text",
+            "objectsWithValue": row["present"],
+            "distinctValues": row["distinct_values"],
+        }
+        if numeric:
+            # Text ordering is wrong for numbers, so compare the parsed values.
+            entry["min"] = min(float(row["lowest"]), float(row["highest"]))
+            entry["max"] = max(float(row["lowest"]), float(row["highest"]))
+        elif row["distinct_values"] <= MAX_VOCABULARY_VALUES:
+            entry["values"] = list(row["sample"] or [])
+        vocabulary.append(entry)
+    return vocabulary
+
+
+def attribute_filters(arguments: dict[str, Any]) -> list[tuple[str, str]]:
+    """Validate `attributeFilters` into (name, value) pairs, ANDed together."""
+    raw = arguments.get("attributeFilters") or []
+    if not isinstance(raw, list):
+        raise ToolError("attributeFilters harus berupa daftar {name, value}")
+    pairs = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ToolError("Setiap attributeFilters harus objek {name, value}")
+        unknown = set(item) - {"name", "value"}
+        if unknown:
+            raise ToolError(f"Kunci tidak dikenal di attributeFilters: {sorted(unknown)}")
+        name = str(item.get("name") or "").strip()
+        value = str(item.get("value") or "").strip()
+        if not name or not value:
+            raise ToolError("attributeFilters butuh 'name' dan 'value' yang terisi")
+        pairs.append((name, value))
+    return pairs
+
+
+def attribute_conditions(arguments: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """SQL for the attribute filters, plus the echo of what was actually applied."""
+    pairs = attribute_filters(arguments)
+    numeric_name = str(arguments.get("numericAttributeName") or "").strip()
+    minimum = optional_number(arguments, "minValue")
+    maximum = optional_number(arguments, "maxValue")
+    if (minimum is not None or maximum is not None) and not numeric_name:
+        # Small models put the numeric attribute in attributeFilters and then set
+        # minValue. Say the correction outright; the error goes back to the model.
+        raise ToolError(
+            "minValue/maxValue perlu numericAttributeName. Atribut angka tidak boleh "
+            "ditaruh di attributeFilters; pindahkan namanya ke numericAttributeName, "
+            "misalnya numericAttributeName='tahunDibuat' dengan minValue=2021."
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ToolError("minValue tidak boleh lebih besar dari maxValue")
+
+    clauses = []
+    parameters: dict[str, Any] = {"numeric": NUMERIC_TEXT}
+    for index, (name, value) in enumerate(pairs):
+        clauses.append(
+            f"p.profile -> 'attributes' ->> :attribute_name_{index}"
+            f" ILIKE '%%' || :attribute_value_{index} || '%%'"
+        )
+        parameters |= {f"attribute_name_{index}": name, f"attribute_value_{index}": value}
+    if numeric_name:
+        # Guard the cast: one non-numeric value would otherwise fail the query.
+        clauses.append("(p.profile -> 'attributes' ->> :numeric_name) ~ :numeric")
+        parameters["numeric_name"] = numeric_name
+        if minimum is not None:
+            clauses.append(
+                "(p.profile -> 'attributes' ->> :numeric_name)::numeric >= :minimum"
+            )
+            parameters["minimum"] = minimum
+        if maximum is not None:
+            clauses.append(
+                "(p.profile -> 'attributes' ->> :numeric_name)::numeric <= :maximum"
+            )
+            parameters["maximum"] = maximum
+    applied = {
+        "attributeFilters": [{"name": name, "value": value} for name, value in pairs] or None,
+        "numericAttributeName": numeric_name or None,
+        "minValue": minimum, "maxValue": maximum,
+    }
+    return ("".join(f" AND {clause}" for clause in clauses), parameters, applied)
 
 
 def search_buildings(connection: Connection, arguments: dict[str, Any]) -> dict[str, Any]:
     dataset_id = dataset_uuid(arguments)
     name_contains = str(arguments.get("nameContains") or "").strip()
     object_class = str(arguments.get("objectClass") or "").strip()
+    attribute_sql, attribute_parameters, applied = attribute_conditions(arguments)
+    # Every match is selected in the viewer; only the first rows are listed, the
+    # same contract select_buildings_by_height already uses.
+    query = text(f"""SELECT o.cityobject_id, o.gml_id, o.object_class, o.lod,
+                            o.display_name, o.has_geometry,
+                            m.logical_id,
+                            p.profile -> 'attributes' AS attributes
+                     FROM app.dataset_cityobject AS o
+                     LEFT JOIN app.building_profile AS p
+                       ON p.dataset_id = o.dataset_id AND p.object_id = o.gml_id
+                      AND p.generator_version = :loader
+                     LEFT JOIN app.logical_building_member AS m
+                       ON m.dataset_id = o.dataset_id AND m.cityobject_id = o.cityobject_id
+                     WHERE o.dataset_id = :dataset_id
+                       AND (:name = '' OR o.display_name ILIKE '%%' || :name || '%%')
+                       AND (:object_class = '' OR o.object_class = :object_class)
+                       {attribute_sql}
+                     ORDER BY o.cityobject_id""")
     rows = connection.execute(
-        text("""SELECT cityobject_id, gml_id, object_class, lod, display_name, has_geometry
-                FROM app.dataset_cityobject
-                WHERE dataset_id = :dataset_id
-                  AND (:name = '' OR display_name ILIKE '%%' || :name || '%%')
-                  AND (:object_class = '' OR object_class = :object_class)
-                ORDER BY cityobject_id
-                LIMIT :limit"""),
-        {"dataset_id": dataset_id, "name": name_contains,
-         "object_class": object_class, "limit": MAX_ROWS},
-    ).mappings()
+        query,
+        {"dataset_id": dataset_id, "name": name_contains, "object_class": object_class,
+         "loader": LOADER_GENERATOR} | attribute_parameters,
+    ).mappings().all()
     matches = [
         {
             "cityobjectId": row["cityobject_id"],
@@ -196,24 +361,32 @@ def search_buildings(connection: Connection, arguments: dict[str, Any]) -> dict[
             "lod": row["lod"],
             "displayName": row["display_name"],
             "hasGeometry": row["has_geometry"],
+            "buildingId": row["logical_id"],
+            "attributes": row["attributes"],
         }
         for row in rows
     ]
-    total = connection.execute(
-        text("""SELECT count(*) FROM app.dataset_cityobject
-                WHERE dataset_id = :dataset_id
-                  AND (:name = '' OR display_name ILIKE '%%' || :name || '%%')
-                  AND (:object_class = '' OR object_class = :object_class)"""),
-        {"dataset_id": dataset_id, "name": name_contains, "object_class": object_class},
-    ).scalar_one()
-    return {
+    highlighted = list(dict.fromkeys(
+        row["logical_id"] for row in rows if row["logical_id"] is not None
+    ))
+    result = {
         "datasetId": str(dataset_id),
-        "query": {"nameContains": name_contains or None, "objectClass": object_class or None},
-        "matchCount": total,
-        "returnedCount": len(matches),
+        "query": {"nameContains": name_contains or None,
+                  "objectClass": object_class or None} | applied,
+        "matchCount": len(matches),
+        "returnedCount": min(len(matches), MAX_ROWS),
         "rowLimit": MAX_ROWS,
-        "matches": matches,
+        "highlightedBuildingIds": highlighted,
+        "matches": matches[:MAX_ROWS],
     }
+    if len(highlighted) < len(matches):
+        # Say which objects cannot be drawn rather than letting the model explain
+        # the gap between matchCount and what the viewer shows.
+        result["selectionNote"] = (
+            f"{len(matches) - len(highlighted)} objek cocok tetapi belum punya bangunan "
+            "logis dengan tinggi turunan, jadi tidak ikut tersorot di viewer."
+        )
+    return result
 
 
 def get_building_details(connection: Connection, arguments: dict[str, Any]) -> dict[str, Any]:
