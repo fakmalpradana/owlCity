@@ -91,6 +91,7 @@
     <div id="exportButtons">
       <button id="exportGeojson">GeoJSON</button>
       <button id="exportCityjson">CityJSON</button>
+      <button id="exportCitygml">CityGML</button>
     </div>
     <h2 data-i18n="promptNote" style="margin-top:1.2rem">Catatan</h2>
     <div class="detail" data-i18n="promptNoteBody"></div>
@@ -115,6 +116,7 @@ const TEXT = {
     repairing: "Model menjelaskan tool alih-alih memanggilnya. Meminta ulang agar tool benar-benar dijalankan.",
     viewerEmpty: "Dataset ini belum punya footprint dan tinggi turunan, jadi belum bisa ditampilkan 3D.",
     viewerLoaded: (n) => `${n} bangunan diekstrusi dari footprint CityGML. Drag = orbit, scroll = zoom, klik = pilih.`,
+    viewerTiled: (n) => `${n} bangunan dari permukaan CityGML asli lewat 3D Tiles. Drag = orbit, scroll = zoom, klik = pilih.`,
     viewerHighlight: (n) => `${n} bangunan disorot dari hasil tool.`,
     picked: "Terpilih",
     height: "Tinggi",
@@ -141,6 +143,7 @@ const TEXT = {
     repairing: "The model described the tool instead of calling it. Asking again so the tool actually runs.",
     viewerEmpty: "This dataset has no derived footprints or heights yet, so there is nothing to show in 3D.",
     viewerLoaded: (n) => `${n} buildings extruded from CityGML footprints. Drag to orbit, scroll to zoom, click to select.`,
+    viewerTiled: (n) => `${n} buildings from the original CityGML surfaces via 3D Tiles. Drag to orbit, scroll to zoom, click to select.`,
     viewerHighlight: (n) => `${n} buildings highlighted from the tool result.`,
     picked: "Selected",
     height: "Height",
@@ -188,13 +191,20 @@ async function download(format) {
     const response = await fetch("/api/v1/exports", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ datasetId, format, buildingIds: selection.length ? selection : null }),
+      // CityGML comes from citydb-tool, which filters by dataset, not by selection.
+      body: JSON.stringify({
+        datasetId,
+        format,
+        buildingIds: format === "citygml" || !selection.length ? null : selection,
+      }),
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
     const url = URL.createObjectURL(await response.blob());
     const anchor = Object.assign(document.createElement("a"), {
       href: url,
-      download: `owlcity-${datasetId}.${format === "cityjson" ? "city.json" : "geojson"}`,
+      download: `owlcity-${datasetId}.${
+        { cityjson: "city.json", citygml: "gml" }[format] ?? "geojson"
+      }`,
     });
     anchor.click();
     URL.revokeObjectURL(url);
@@ -335,7 +345,22 @@ async function showDataset() {
 async function showBuildings(datasetId) {
   if (!viewer) viewer = createViewer(el("viewer"), showPick);
   el("pick").hidden = true;
+  // Real CityGML surfaces when the dataset has a 3D Tiles cache; extruded
+  // footprints when it does not.
+  const tilesUrl = `/api/v1/datasets/${datasetId}/tiles`;
+  const manifest = await fetch(`${tilesUrl}/tiles.json`);
   const data = await (await fetch(`/api/v1/datasets/${datasetId}/buildings`)).json();
+  if (manifest.ok) {
+    // Tiles hold the geometry; the derived heights still come from the database.
+    const heights = new Map(
+      data.buildings.map((b) => [b.buildingId.replace(/^logical:/, ""), b.heightM]),
+    );
+    setViewerNote(
+      "viewerTiled",
+      await viewer.loadTiles(tilesUrl, await manifest.json(), heights),
+    );
+    return;
+  }
   if (!data.buildings.length) {
     viewer.clear();
     viewer.render();
@@ -428,6 +453,7 @@ el("dataset").onchange = () => { setSelection([]); showDataset(); };
 el("importStart").onclick = startImport;
 el("exportGeojson").onclick = () => download("geojson");
 el("exportCityjson").onclick = () => download("cityjson");
+el("exportCitygml").onclick = () => download("citygml");
 el("locale").onchange = (event) => { locale = event.target.value; applyLocale(); };
 applyLocale();
 loadProviders();

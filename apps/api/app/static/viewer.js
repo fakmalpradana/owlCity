@@ -1,20 +1,94 @@
-// Minimal 3D viewer: extrudes CityGML footprints by their derived height.
+// 3D viewer with two sources, one camera.
 //
-// ponytail: hand-rolled orbit instead of vendoring OrbitControls, and extruded
-// footprints instead of a 3D Tiles pipeline. Swap in real LOD2/LOD3 meshes when
-// the citydb-tool geometry path lands.
+// Datasets imported through citydb-tool have a 3D Tiles cache: the real LOD2 or
+// LOD3 surfaces from the source CityGML, loaded as glTF. Datasets without one
+// fall back to extruding the derived footprint by its derived height.
+//
+// Per-building colour comes from the tile's own feature ids: pg2b3dm writes one
+// primitive with a _FEATURE_ID_0 vertex attribute and an EXT_structural_metadata
+// property table holding building_key. Reading it is what lets a highlight from
+// chat land on the right walls and roof.
+//
+// ponytail: hand-rolled orbit instead of vendoring OrbitControls, and every tile
+// is loaded at once instead of streaming by geometric error. These datasets are
+// a handful of tiles; add a tile-streaming renderer when one stops fitting.
 import * as THREE from "./vendor/three.module.min.js";
+import { GLTFLoader } from "./vendor/GLTFLoader.js";
 
-const BASE = 0x4a5568;
-const PICKED = 0xf0b23c;
-const HIGHLIGHT = 0x4c9ffe;
+const BASE = new THREE.Color(0x4a5568);
+const PICKED = new THREE.Color(0xf0b23c);
+const HIGHLIGHT = new THREE.Color(0x4c9ffe);
+
+// 3D Tiles content is glTF, so its node transform rotates the ECEF coordinates
+// pg2b3dm wrote into glTF's Y-up convention; a viewer is expected to undo that
+// before applying the tile transform. Skipping it leaves "up" pointing sideways,
+// and a 225 m tower renders as a 225 m horizontal slab.
+const Y_UP_TO_ECEF = new THREE.Matrix4().set(
+  1, 0, 0, 0,
+  0, 0, -1, 0,
+  0, 1, 0, 0,
+  0, 0, 0, 1,
+);
+
+// The tools address a split building as "logical:<base>" and a whole one as
+// "<base>"; a tile only ever carries the base. One rule, stated once.
+const baseKey = (id) => String(id ?? "").replace(/^logical:/, "");
+
+// glTF component types we need to read a string property table.
+const UINT8 = 5121;
+const UINT32 = 5125;
+
+function readAccessor(json, buffer, index) {
+  const accessor = json.accessors[index];
+  const view = json.bufferViews[accessor.bufferView];
+  const offset = (view.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
+  const Type = accessor.componentType === UINT8 ? Uint8Array : Uint32Array;
+  return new Type(buffer, offset, accessor.count);
+}
+
+function readBufferView(json, buffer, index) {
+  const view = json.bufferViews[index];
+  return new Uint8Array(buffer, view.byteOffset ?? 0, view.byteLength);
+}
+
+// EXT_structural_metadata stores strings as one blob plus an offsets array.
+function readStringProperty(json, buffer, property, count) {
+  const values = readBufferView(json, buffer, property.values);
+  const offsets = new Uint32Array(
+    buffer,
+    json.bufferViews[property.stringOffsets].byteOffset ?? 0,
+    count + 1,
+  );
+  const decoder = new TextDecoder();
+  const strings = [];
+  for (let i = 0; i < count; i += 1) {
+    strings.push(decoder.decode(values.subarray(offsets[i], offsets[i + 1])));
+  }
+  return strings;
+}
+
+// The property table lives in the glb JSON chunk, which GLTFLoader does not
+// expose, so read the container directly. Cheap: header plus two chunk lengths.
+function featureKeysOf(glb) {
+  const header = new DataView(glb);
+  const jsonLength = header.getUint32(12, true);
+  const json = JSON.parse(new TextDecoder().decode(new Uint8Array(glb, 20, jsonLength)));
+  const binaryOffset = 20 + jsonLength + 8;
+  const metadata = json.extensions?.EXT_structural_metadata;
+  const table = metadata?.propertyTables?.[0];
+  if (!table?.properties?.building_key) return null;
+  const binary = glb.slice(binaryOffset);
+  return {
+    keys: readStringProperty(json, binary, table.properties.building_key, table.count),
+    readFeatureIds: (accessorIndex) => readAccessor(json, binary, accessorIndex),
+  };
+}
 
 export function createViewer(container, onPick) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0b0e12);
-  scene.fog = new THREE.Fog(0x0b0e12, 400, 1600);
 
-  const camera = new THREE.PerspectiveCamera(50, 1, 1, 8000);
+  const camera = new THREE.PerspectiveCamera(50, 1, 1, 20000);
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   container.append(renderer.domElement);
@@ -26,6 +100,11 @@ export function createViewer(container, onPick) {
 
   let grid = null;
   let meshes = [];
+  // Extruded mode: one mesh per building. Tiled mode: one mesh per tile, with a
+  // vertex colour per feature. Both keep the same buildingId vocabulary.
+  let tiled = false;
+  // Tiles carry no height; the derived numbers come from app.building_profile.
+  let tileHeights = new Map();
   const target = new THREE.Vector3();
   const orbit = { azimuth: -0.9, elevation: 0.65, distance: 600 };
 
@@ -81,12 +160,13 @@ export function createViewer(container, onPick) {
     const raycaster = new THREE.Raycaster();
     raycaster.setFromCamera(pointer, camera);
     const hit = raycaster.intersectObjects(meshes, false)[0];
-    paintPicked(hit ? hit.object.userData.buildingId : null);
-    onPick(hit ? hit.object.userData : null);
+    const info = hit ? pickInfo(hit) : null;
+    paintPicked(info ? info.buildingId : null);
+    onPick(info);
   });
   renderer.domElement.addEventListener("wheel", (event) => {
     event.preventDefault();
-    orbit.distance = Math.max(30, Math.min(4000, orbit.distance * (1 + event.deltaY * 0.001)));
+    orbit.distance = Math.max(5, Math.min(20000, orbit.distance * (1 + event.deltaY * 0.001)));
     render();
   }, { passive: false });
   addEventListener("resize", render);
@@ -94,13 +174,41 @@ export function createViewer(container, onPick) {
   let picked = null;
   let highlighted = new Set();
 
+  function pickInfo(hit) {
+    if (!tiled) return hit.object.userData;
+    // In a tile the hit face belongs to one feature; its vertex carries the id.
+    const featureIds = hit.object.userData.featureIds;
+    const keys = hit.object.userData.keys;
+    const buildingId = keys[featureIds[hit.face.a]];
+    return {
+      buildingId,
+      logicalName: buildingId,
+      heightM: tileHeights.get(buildingId) ?? null,
+    };
+  }
+
   function colorOf(id) {
     if (id === picked) return PICKED;
     return highlighted.has(id) ? HIGHLIGHT : BASE;
   }
 
   function repaint() {
-    for (const mesh of meshes) mesh.material.color.setHex(colorOf(mesh.userData.buildingId));
+    for (const mesh of meshes) {
+      if (!tiled) {
+        mesh.material.color.copy(colorOf(mesh.userData.buildingId));
+        continue;
+      }
+      const { featureIds, keys } = mesh.userData;
+      const colors = mesh.geometry.getAttribute("color");
+      // One colour lookup per feature, then written per vertex: the per-feature
+      // count is in the hundreds, the vertex count in the hundreds of thousands.
+      const perFeature = keys.map((key) => colorOf(key));
+      for (let i = 0; i < featureIds.length; i += 1) {
+        const color = perFeature[featureIds[i]] ?? BASE;
+        colors.setXYZ(i, color.r, color.g, color.b);
+      }
+      colors.needsUpdate = true;
+    }
     render();
   }
 
@@ -119,6 +227,16 @@ export function createViewer(container, onPick) {
     if (grid) { scene.remove(grid); grid.dispose?.(); grid = null; }
     picked = null;
     highlighted = new Set();
+    tiled = false;
+    tileHeights = new Map();
+  }
+
+  function fitTo(span) {
+    grid = new THREE.GridHelper(Math.max(span * 1.4, 100), 28, 0x2a323d, 0x1b222b);
+    scene.add(grid);
+    target.set(0, 0, 0);
+    orbit.distance = span * 0.9;
+    orbit.elevation = 0.45;
   }
 
   function load(data) {
@@ -135,7 +253,7 @@ export function createViewer(container, onPick) {
       geometry.rotateX(-Math.PI / 2);
       const mesh = new THREE.Mesh(
         geometry,
-        new THREE.MeshLambertMaterial({ color: BASE }),
+        new THREE.MeshLambertMaterial({ color: BASE.clone() }),
       );
       mesh.userData = {
         buildingId: building.buildingId,
@@ -145,21 +263,106 @@ export function createViewer(container, onPick) {
       meshes.push(mesh);
       scene.add(mesh);
     }
-    const span = Math.max(...(data.extentM ?? [400]), 100);
-    grid = new THREE.GridHelper(span * 1.4, 28, 0x2a323d, 0x1b222b);
-    scene.add(grid);
-    target.set(0, 0, 0);
-    orbit.distance = span * 1.1;
+    fitTo(Math.max(...(data.extentM ?? [400]), 100));
     render();
     return meshes.length;
   }
 
-  function highlight(ids) {
-    highlighted = new Set(ids);
-    picked = null;
-    repaint();
-    return meshes.filter((mesh) => highlighted.has(mesh.userData.buildingId)).length;
+  // Tile vertices are ECEF metres offset by the tileset transform, so "up" is
+  // the ellipsoid normal at the site, not any global axis. Without this basis
+  // the whole city renders on a tilted plane.
+  function localFrame(translation) {
+    const origin = new THREE.Vector3(translation[12], translation[13], translation[14]);
+    const A = 6378137.0;         // WGS84 semi-major axis
+    const B = 6356752.314245;    // WGS84 semi-minor axis
+    const up = new THREE.Vector3(origin.x / (A * A), origin.y / (A * A), origin.z / (B * B))
+      .normalize();
+    const east = new THREE.Vector3(0, 0, 1).cross(up).normalize();
+    const north = new THREE.Vector3().crossVectors(up, east).normalize();
+    // Rows east/up/-north: ENU straight into the viewer's Y-up, right-handed.
+    return new THREE.Matrix4().set(
+      east.x, east.y, east.z, 0,
+      up.x, up.y, up.z, 0,
+      -north.x, -north.y, -north.z, 0,
+      0, 0, 0, 1,
+    );
   }
 
-  return { load, highlight, clear, render, count: () => meshes.length };
+  // Tiles are ECEF metres around the tileset transform. Recentre on the model so
+  // the same orbit camera works, and rotate into the local ENU frame.
+  async function loadTiles(baseUrl, manifest, heights = new Map()) {
+    clear();
+    tiled = true;
+    tileHeights = heights;
+    const loader = new GLTFLoader();
+    const centre = new THREE.Vector3();
+    let buildings = new Set();
+
+    for (const path of manifest.content) {
+      const glb = await (await fetch(`${baseUrl}/${path}`)).arrayBuffer();
+      const table = featureKeysOf(glb);
+      const gltf = await loader.parseAsync(glb.slice(0), "");
+      gltf.scene.updateMatrixWorld(true);
+      gltf.scene.traverse((node) => {
+        if (!node.isMesh) return;
+        const geometry = node.geometry.clone();
+        // Node transform first (glTF Y-up), then back to ECEF for the ENU basis.
+        geometry.applyMatrix4(node.matrixWorld);
+        geometry.applyMatrix4(Y_UP_TO_ECEF);
+        const ids = geometry.getAttribute("_feature_id_0");
+        if (!table || !ids) return;
+        // getX, not .array: pg2b3dm interleaves POSITION, NORMAL and the feature
+        // id, and .array on an interleaved attribute is the whole buffer.
+        const featureIds = new Uint32Array(ids.count);
+        for (let i = 0; i < ids.count; i += 1) featureIds[i] = ids.getX(i);
+        geometry.setAttribute(
+          "color",
+          new THREE.BufferAttribute(new Float32Array(ids.count * 3), 3),
+        );
+        const mesh = new THREE.Mesh(
+          geometry,
+          new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }),
+        );
+        mesh.userData = { featureIds, keys: table.keys };
+        for (const key of table.keys) buildings.add(key);
+        meshes.push(mesh);
+        scene.add(mesh);
+      });
+    }
+    if (!meshes.length) return 0;
+
+    // ECEF -> local: shift by the model centre, then rotate into the ENU frame.
+    const box = new THREE.Box3();
+    for (const mesh of meshes) box.expandByObject(mesh);
+    box.getCenter(centre);
+    const toLocal = localFrame(manifest.transform)
+      .multiply(new THREE.Matrix4().makeTranslation(-centre.x, -centre.y, -centre.z));
+    for (const mesh of meshes) {
+      mesh.geometry.applyMatrix4(toLocal);
+      mesh.geometry.computeVertexNormals();
+    }
+    const local = new THREE.Box3();
+    for (const mesh of meshes) local.expandByObject(mesh);
+    const size = local.getSize(new THREE.Vector3());
+    fitTo(Math.max(size.x, size.z, 50));
+    grid.position.y = local.min.y;
+    repaint();
+    return buildings.size;
+  }
+
+  function highlight(ids) {
+    highlighted = new Set(tiled ? [...ids].map(baseKey) : ids);
+    picked = null;
+    repaint();
+    if (!tiled) {
+      return meshes.filter((mesh) => highlighted.has(mesh.userData.buildingId)).length;
+    }
+    const matched = new Set();
+    for (const mesh of meshes) {
+      for (const key of mesh.userData.keys) if (highlighted.has(key)) matched.add(key);
+    }
+    return matched.size;
+  }
+
+  return { load, loadTiles, highlight, clear, render, count: () => meshes.length };
 }
