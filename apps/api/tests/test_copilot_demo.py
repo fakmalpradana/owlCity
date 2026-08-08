@@ -251,6 +251,20 @@ def test_every_attribute_filter_must_hold() -> None:
     ]
 
 
+def test_engine_tool_repairs_a_mistyped_dataset_uuid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """qwen2.5:7b doubled two characters while copying the UUID by hand."""
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(api_v1, "run_tool",
+                        lambda engine, name, arguments: seen.update(arguments) or {"ok": True})
+    active = "63a7dc14-8a58-418b-a1fe-be0d044ce2ff"
+    mistyped = "63a7dc14-8a58-418b-a1fe-be0d0d044ce2ff"
+
+    api_v1.engine_tool(object(), {"name": "get_dataset_summary",
+                                  "arguments": {"datasetId": mistyped}}, active)
+
+    assert seen["datasetId"] == active
+
+
 def test_engine_tool_supplies_the_active_dataset_when_the_model_omits_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -271,10 +285,14 @@ def test_engine_tool_keeps_an_explicit_dataset_from_the_model(
     monkeypatch.setattr(api_v1, "run_tool",
                         lambda engine, name, arguments: seen.update(arguments) or {"ok": True})
 
+    # Real UUIDs: a datasetId that is not one is a copying slip, not a choice,
+    # and engine_tool now repairs it.
+    other = "8b1a0e26-0f6c-4a4e-9d0e-1c0f5c2a7d31"
     api_v1.engine_tool(object(), {"name": "get_dataset_summary",
-                                  "arguments": {"datasetId": "other-dataset"}}, "dataset-from-ui")
+                                  "arguments": {"datasetId": other}},
+                       "63a7dc14-8a58-418b-a1fe-be0d044ce2ff")
 
-    assert seen == {"datasetId": "other-dataset"}
+    assert seen == {"datasetId": other}
 
 
 @pytest.mark.anyio

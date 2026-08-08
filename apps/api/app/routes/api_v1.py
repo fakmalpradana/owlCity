@@ -338,6 +338,14 @@ async def turn_events(request: Request, body: ChatRequest) -> AsyncIterator[str]
         yield sse("error", {"detail": str(error)})
 
 
+def valid_uuid(value: Any) -> bool:
+    try:
+        UUID(str(value))
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def engine_tool(engine: Any, call: dict[str, Any],
                 dataset_id: str | None = None) -> dict[str, Any]:
     """Run a tool, supplying the UI's active dataset when the model omitted it.
@@ -349,6 +357,11 @@ def engine_tool(engine: Any, call: dict[str, Any],
     arguments = dict(call.get("arguments") or {})
     if dataset_id and "datasetId" in tools.SCHEMAS.get(call["name"], {}).get("properties", {}):
         arguments.setdefault("datasetId", dataset_id)
+        # Models copy a 36-character UUID by hand and sometimes drop or double a
+        # character. A malformed one is never a request for a different dataset,
+        # so fall back to the one the user actually picked.
+        if not valid_uuid(arguments["datasetId"]):
+            arguments["datasetId"] = dataset_id
     return run_tool(engine, call["name"], arguments)
 
 

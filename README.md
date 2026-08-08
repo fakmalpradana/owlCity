@@ -112,7 +112,7 @@ Data yang dipakai pada demo:
 3. **Ambil model LLM lokal**
 
    ```bash
-   ollama pull qwen2.5:3b
+   ollama pull qwen2.5:7b
    ```
 
 4. **Nyalakan basis data dan jalankan migration**

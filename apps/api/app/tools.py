@@ -189,10 +189,17 @@ def get_dataset_summary(connection: Connection, arguments: dict[str, Any]) -> di
     ).mappings().first()
     if row is None:
         raise ToolError(f"Dataset {dataset_id} tidak ditemukan")
+    logical_total = connection.execute(
+        text("SELECT count(*) FROM app.logical_building WHERE dataset_id = :dataset_id"),
+        {"dataset_id": dataset_id},
+    ).scalar_one()
+    # Listing every logical building made this result ~19k tokens for a 732
+    # building dataset, several times the local models' context window. A summary
+    # is a summary: the count is the fact, the names are a sample.
     logical = connection.execute(
         text("""SELECT logical_name, logical_id FROM app.logical_building
-                WHERE dataset_id = :dataset_id ORDER BY logical_name"""),
-        {"dataset_id": dataset_id},
+                WHERE dataset_id = :dataset_id ORDER BY logical_name LIMIT :limit"""),
+        {"dataset_id": dataset_id, "limit": MAX_ROWS},
     ).mappings()
     return {
         "datasetId": str(dataset_id),
@@ -210,6 +217,8 @@ def get_dataset_summary(connection: Connection, arguments: dict[str, Any]) -> di
         "classCounts": row["class_counts"],
         "sourceExtent": row["source_extent"],
         "findings": row["findings"],
+        "logicalBuildingCount": logical_total,
+        "logicalBuildingsShown": min(logical_total, MAX_ROWS),
         "logicalBuildings": [
             {"logicalId": item["logical_id"], "logicalName": item["logical_name"]}
             for item in logical
