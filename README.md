@@ -5,9 +5,30 @@ standar **CityGML / 3DCityDB**. Anda bertanya dengan bahasa sehari-hari, sistem
 menerjemahkannya menjadi query ke basis data kota, lalu menjawab dengan angka
 yang bisa ditelusuri sumbernya dan menyorot hasilnya di viewer 3D.
 
-> **Status: v0.1 — demo yang berjalan, bukan rilis produksi.**
+> **Status: v0.2 — demo yang berjalan, bukan rilis produksi.**
 > Yang ada di sini benar-benar dijalankan dan diamati. Yang belum ada dicatat
-> terbuka di [Batasan v0.1](#batasan-v01), bukan disembunyikan.
+> terbuka di [Batasan v0.2](#batasan-v02), bukan disembunyikan.
+
+## Yang berubah di v0.2
+
+v0.1 memakai loader Python sendiri: hanya metadata dan bounding box yang masuk
+basis data, `citydb` kosong, dan viewer mengekstrusi persegi. v0.2 memindahkan
+model kotanya ke 3DCityDB yang sebenarnya.
+
+| | v0.1 | v0.2 |
+|---|---|---|
+| Impor | loader lxml sendiri, metadata saja | `citydb-tool` 1.3.2 resmi, fitur + geometri |
+| Isi `citydb` | kosong (shim) | 5.628 fitur, geometri LOD2/LOD3 |
+| Tinggi & footprint | parsing XML, footprint = bbox | PostGIS di atas `citydb.geometry_data`, footprint asli |
+| Viewer | ekstrusi footprint (three.js) | mesh CityGML asli lewat 3D Tiles 1.1 |
+| Tool Copilot | 4 | 6 (tambah spasial dan agregasi) |
+| Ekspor | GeoJSON, CityJSON | + CityGML lewat `citydb-tool export` |
+| Hapus dataset | — | `DELETE /api/v1/datasets/{id}` |
+
+Migrasi dari v0.1: SRID basis data berubah dari 4326 ke 32749 dan 3DCityDB hanya
+menerapkannya saat inisialisasi pertama, jadi volume lama perlu dibuat ulang
+(`docker compose down -v`) lalu datanya diimpor ulang. Dataset lama yang tidak
+bisa diimpor ulang tetap terbaca dan ditandai `geometry_source = 'legacy-lxml'`.
 
 ## Bagaimana OwlCity menjawab pertanyaan
 
@@ -52,7 +73,7 @@ tersorot:
 > tidak berubah: keduanya masih 6 dan 26 setelah tinggi diturunkan dari
 > geometri di basis data.
 
-## Yang sudah berjalan di v0.1
+## Yang sudah berjalan di v0.2
 
 - **Dua provider LLM**, dipilih eksplisit, tanpa fallback diam-diam:
   Qwen lokal (`qwen2.5:7b` via Ollama) dan Gemini (`gemini-flash-latest`).
@@ -253,7 +274,7 @@ yang sudah dibatasi — bukan CityGML mentah atau kredensial database.
 | `GET /api/v1/copilot/providers` | status provider LLM |
 | `POST /api/v1/copilot/chat` | percakapan Copilot sebagai SSE |
 
-## Batasan v0.1
+## Batasan v0.2
 
 Ini yang **belum** ada, supaya tidak ada yang salah paham:
 
