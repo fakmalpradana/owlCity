@@ -50,19 +50,20 @@ echo "==> worker"
 pkill -f "python3 -m worker.main" 2>/dev/null || true
 WORKER_DATABASE_URL="${WORKER_DATABASE_URL:-postgresql+psycopg://owlcity_worker:${OWL_WORKER_DB_PASSWORD:-owlcity-worker-dev}@127.0.0.1:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-citydb}}"
 PYTHONPATH=apps/api:apps/worker \
+  PYTHONUNBUFFERED=1 \
   DATABASE_URL="$WORKER_DATABASE_URL" \
   CITYDB_TOOL_DATABASE_URL="$TOOL_DATABASE_URL" \
   WORKER_CONCURRENCY=1 \
   nohup perl -e 'use POSIX; setsid; exec @ARGV' -- \
-  python3 -m worker.main >/tmp/owlcity-worker.log 2>&1 &
+  python3 -m worker.main >>/tmp/owlcity-worker.log 2>&1 &
 
 echo "==> api on http://127.0.0.1:${PORT}"
 pkill -f "uvicorn app.main:create_app" 2>/dev/null || true
 # setsid via perl: macOS has no setsid(1), and a plain background job dies with
 # the caller's process group.
-PYTHONPATH=apps/api:apps/worker nohup perl -e 'use POSIX; setsid; exec @ARGV' -- \
+PYTHONPATH=apps/api:apps/worker PYTHONUNBUFFERED=1 nohup perl -e 'use POSIX; setsid; exec @ARGV' -- \
   python3 -m uvicorn app.main:create_app \
-  --factory --host 127.0.0.1 --port "$PORT" >/tmp/owlcity-api.log 2>&1 &
+  --factory --host 127.0.0.1 --port "$PORT" >>/tmp/owlcity-api.log 2>&1 &
 until curl -sf "http://127.0.0.1:${PORT}/api/v1/health" >/dev/null; do sleep 1; done
 
 echo

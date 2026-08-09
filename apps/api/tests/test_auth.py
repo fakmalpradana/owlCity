@@ -161,6 +161,101 @@ def test_a_viewer_cannot_reach_an_editor_route() -> None:
     assert make_app(principal_with("viewer")).get("/editor").status_code == 403
 
 
+# --- the login route against a connection that autobegins --------------------
+
+
+class AutobeginConnection:
+    """Mimics the one SQLAlchemy rule the login route got wrong.
+
+    A real Connection starts a transaction on its first execute(), and calling
+    begin() after that raises InvalidRequestError. The route's own tests used
+    dependency overrides and never touched a real connection, so a 500 on every
+    successful login reached a running server before anyone noticed.
+    """
+
+    def __init__(self, row: dict | None) -> None:
+        self.row = row
+        self.in_transaction = False
+        self.committed = False
+
+    def execute(self, *_args: object, **_kwargs: object):  # noqa: ANN202
+        self.in_transaction = True
+        row = self.row
+
+        class Result:
+            def mappings(self):  # noqa: ANN202
+                return self
+
+            def first(self):  # noqa: ANN202
+                return row
+
+        return Result()
+
+    def begin(self):  # noqa: ANN202
+        if self.in_transaction:
+            raise AssertionError(
+                "begin() after execute() is exactly the bug: SQLAlchemy autobegan already"
+            )
+        return self
+
+    def commit(self) -> None:
+        self.committed = True
+
+
+def test_login_commits_without_calling_begin_on_an_autobegun_connection() -> None:
+    from app.routes import api_v1
+
+    password = "correct horse battery"
+    connection = AutobeginConnection({
+        "user_id": PRINCIPAL.user_id,
+        "email": PRINCIPAL.email,
+        "password_hash": auth.hash_password(password),
+        "role": "admin",
+    })
+
+    application = FastAPI()
+    application.state.session_secret = SECRET
+    application.include_router(api_v1.router)
+    application.dependency_overrides[api_v1.get_connection] = lambda: connection
+
+    with TestClient(application) as client:
+        response = client.post(
+            "/api/v1/auth/login",
+            json={"email": PRINCIPAL.email, "password": password},
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"email": PRINCIPAL.email, "role": "admin"}
+    assert connection.committed, "last_login_at was never committed"
+    assert auth.COOKIE_NAME in response.cookies
+
+
+def test_login_with_the_wrong_password_is_401_and_sets_no_cookie() -> None:
+    from app.routes import api_v1
+
+    connection = AutobeginConnection({
+        "user_id": PRINCIPAL.user_id,
+        "email": PRINCIPAL.email,
+        "password_hash": auth.hash_password("the real password"),
+        "role": "admin",
+    })
+
+    application = FastAPI()
+    application.state.session_secret = SECRET
+    application.include_router(api_v1.router)
+    application.dependency_overrides[api_v1.get_connection] = lambda: connection
+
+    with TestClient(application) as client:
+        response = client.post(
+            "/api/v1/auth/login",
+            json={"email": PRINCIPAL.email, "password": "guessing"},
+        )
+
+    assert response.status_code == 401
+    assert auth.COOKIE_NAME not in response.cookies
+    assert not connection.committed
+
+
 # --- nothing slips through ---------------------------------------------------
 
 # Reachable without a session on purpose. Health is what the container

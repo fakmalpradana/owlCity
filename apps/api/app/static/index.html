@@ -47,9 +47,9 @@
   #importForm input { font: inherit; font-size: .78rem; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: .35rem .45rem; }
   #exportButtons { display: flex; gap: .4rem; margin-top: .5rem; }
   #exportButtons button { flex: 1; font-size: .78rem; }
-  /* display:flex above beats the plain `hidden` attribute, so a viewer would
-     still see controls they are not allowed to use. */
-  #importForm[hidden], #exportButtons[hidden] { display: none; }
+  /* Hide the whole section, heading included: hiding only the controls left
+     a bare "Impor dataset" title with nothing under it. */
+  #importSection[hidden], #exportSection[hidden] { display: none; }
   /* The gate covers everything until /auth/me succeeds, so no dataset name or
      provider status is ever painted for someone who is not signed in. */
   #gate { position: fixed; inset: 0; z-index: 10; background: var(--bg); display: flex; align-items: center; justify-content: center; }
@@ -111,20 +111,24 @@
     <div id="providerStatus"></div>
     <h2 data-i18n="datasetInfo" style="margin-top:1.2rem">Info dataset</h2>
     <div id="datasetInfo" class="detail"></div>
-    <h2 data-i18n="importTitle" style="margin-top:1.2rem">Impor dataset</h2>
-    <div id="importForm">
-      <input id="importFile" type="file" accept=".gml">
-      <input id="importName" type="text" data-i18n-placeholder="importNamePlaceholder">
-      <button id="importStart" data-i18n="importStart">Impor</button>
-    </div>
-    <div class="detail" id="importStatus"></div>
-    <h2 data-i18n="exportTitle" style="margin-top:1.2rem">Ekspor</h2>
-    <div class="detail" id="exportNote"></div>
-    <div id="exportButtons">
-      <button id="exportGeojson">GeoJSON</button>
-      <button id="exportCityjson">CityJSON</button>
-      <button id="exportCitygml">CityGML</button>
-    </div>
+    <section id="importSection">
+      <h2 data-i18n="importTitle" style="margin-top:1.2rem">Impor dataset</h2>
+      <div id="importForm">
+        <input id="importFile" type="file" accept=".gml">
+        <input id="importName" type="text" data-i18n-placeholder="importNamePlaceholder">
+        <button id="importStart" data-i18n="importStart">Impor</button>
+      </div>
+      <div class="detail" id="importStatus"></div>
+    </section>
+    <section id="exportSection">
+      <h2 data-i18n="exportTitle" style="margin-top:1.2rem">Ekspor</h2>
+      <div class="detail" id="exportNote"></div>
+      <div id="exportButtons">
+        <button id="exportGeojson">GeoJSON</button>
+        <button id="exportCityjson">CityJSON</button>
+        <button id="exportCitygml">CityGML</button>
+      </div>
+    </section>
     <h2 data-i18n="promptNote" style="margin-top:1.2rem">Catatan</h2>
     <div class="detail" data-i18n="promptNoteBody"></div>
   </aside>
@@ -511,7 +515,7 @@ async function boot() {
   // A viewer cannot import or export, so the controls are hidden rather than
   // left to fail with a 403 after the user has filled the form in.
   const mayWrite = account.role === "editor" || account.role === "admin";
-  for (const id of ["importForm", "exportButtons"]) {
+  for (const id of ["importSection", "exportSection"]) {
     const node = el(id);
     if (node) node.hidden = !mayWrite;
   }

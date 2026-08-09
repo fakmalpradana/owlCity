@@ -82,8 +82,10 @@ def login(
         principal = auth.authenticate(connection, body.email, body.password)
     except auth.AuthError as error:
         raise HTTPException(status_code=401, detail=str(error)) from None
-    with connection.begin():
-        auth.touch_last_login(connection, principal.user_id)
+    # No connection.begin() here: authenticate() has already run a SELECT, which
+    # autobegins the transaction, and begin() on an autobegun connection raises.
+    auth.touch_last_login(connection, principal.user_id)
+    connection.commit()
     response.set_cookie(
         auth.COOKIE_NAME, auth.issue_session(principal, secret),
         max_age=auth.SESSION_TTL_S, httponly=True, samesite="lax",

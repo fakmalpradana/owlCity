@@ -138,7 +138,11 @@ def run_import(engine: Engine, job_id: UUID, path: Path, display_name: str,
                            if duplicate else "Impor CityGML gagal.",
                    error={"code": "UPLOAD_DUPLICATE" if duplicate else "INGEST_FAILED",
                           "retryEligible": not duplicate,
-                          "detail": ingest.stderr[-MAX_ERROR_CHARS:]})
+                          # A duplicate is fully explained by its code, and the
+                          # raw stderr is a Python traceback full of server
+                          # paths. Only keep it when it is the only clue.
+                          "detail": "" if duplicate
+                                    else ingest.stderr[-MAX_ERROR_CHARS:]})
             return
 
         imported = summary_of(ingest)

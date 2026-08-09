@@ -44,6 +44,28 @@ def snapshot() -> SimpleNamespace:
     return SimpleNamespace(job_id=JOB_ID, type="import")
 
 
+def test_the_socket_timeout_outlives_a_blocking_dequeue() -> None:
+    """The worker died on its first idle poll until this held.
+
+    BLPOP blocks for BLOCK_TIMEOUT_S. If the client's socket_timeout is shorter,
+    the socket read raises before the command returns, so an idle queue — the
+    normal state — kills the process rather than simply returning None.
+    """
+    import inspect
+
+    from worker import main
+    from worker.queue import BLOCK_TIMEOUT_S, RedisJobQueue
+
+    assert inspect.signature(RedisJobQueue.dequeue).parameters[
+        "timeout_s"
+    ].default == BLOCK_TIMEOUT_S
+
+    source = inspect.getsource(main.async_main)
+    assert "socket_timeout=BLOCK_TIMEOUT_S + 5" in source, (
+        "socket_timeout must be derived from BLOCK_TIMEOUT_S, not hardcoded shorter"
+    )
+
+
 def test_the_import_type_is_registered() -> None:
     """SerialWorker looks handlers up by snapshot.type; "import" must be there."""
     registered = handlers.build_handlers(FakeEngine({}), "postgresql+psycopg://x")

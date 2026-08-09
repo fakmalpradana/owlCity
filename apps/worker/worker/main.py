@@ -14,7 +14,7 @@ from sqlalchemy import create_engine
 from worker.handlers import build_handlers
 from worker.healthcheck import HEARTBEAT_KEY, HEARTBEAT_TTL_S, heartbeat_payload
 from worker.job_repository import JobRepository
-from worker.queue import JOB_QUEUE_KEY, RedisJobQueue
+from worker.queue import BLOCK_TIMEOUT_S, JOB_QUEUE_KEY, RedisJobQueue
 from worker.runtime import SerialWorker
 
 HEARTBEAT_INTERVAL_S = 10
@@ -64,7 +64,13 @@ async def serve(
     heartbeat = asyncio.create_task(heartbeat_loop(redis, worker_id, now))
     try:
         while not stop.is_set():
-            await worker.run_once()
+            try:
+                await worker.run_once()
+            except RedisError:
+                # A Redis restart must not end the worker. Jobs already in
+                # app.job survive it, and queued_job_ids() replays them on the
+                # next start; dying here would need systemd to notice instead.
+                await asyncio.sleep(1)
     finally:
         heartbeat.cancel()
         with suppress(asyncio.CancelledError, Exception):
@@ -82,7 +88,9 @@ async def async_main() -> None:
     redis = Redis.from_url(
         os.environ["REDIS_URL"],
         socket_connect_timeout=3,
-        socket_timeout=3,
+        # Must exceed the BLPOP block time, or the socket read times out first
+        # and every idle poll raises TimeoutError out of the run loop.
+        socket_timeout=BLOCK_TIMEOUT_S + 5,
     )
     tool_database_url = os.environ.get("CITYDB_TOOL_DATABASE_URL")
     if not tool_database_url:
