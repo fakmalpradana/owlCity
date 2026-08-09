@@ -240,6 +240,9 @@ def test_requirements_lock_is_fully_pinned_hashed_and_includes_yaml() -> None:
         "pyproj==3.7.2",
         "psycopg[binary]==3.2.9",
         "pydantic-settings==2.10.1",
+        # FastAPI needs it for the upload route's Form/UploadFile parameters,
+        # and --no-deps means an unpinned optional extra is simply absent.
+        "python-multipart==0.0.20",
         "PyYAML==6.0.2",
         "pytest==8.4.1",
         "pytest-asyncio==1.1.0",

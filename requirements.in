@@ -8,6 +8,10 @@ lxml==6.0.2
 pyproj==3.7.2
 psycopg[binary]==3.2.9
 pydantic-settings==2.10.1
+# FastAPI needs this to declare the UploadFile/Form parameters on
+# POST /datasets/import. It is an optional FastAPI extra, so --no-deps skips
+# it: without the pin the API raises at import time and never starts.
+python-multipart==0.0.20
 PyYAML==6.0.2
 pytest==8.4.1
 pytest-asyncio==1.1.0
