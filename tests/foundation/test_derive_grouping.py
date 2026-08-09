@@ -66,3 +66,32 @@ def test_split_parts_of_one_building_collapse_to_a_single_key(deriver) -> None:
 def test_the_tiles_view_groups_by_the_same_rule(deriver) -> None:
     # Same literal in both, or a highlight from chat colours the wrong surfaces.
     assert f"'{deriver.PART_SUFFIX}'" in TILES_VIEW.read_text(encoding="utf-8")
+
+
+def test_search_resolves_highlight_ids_in_the_id_space_the_tiles_use() -> None:
+    """search_buildings must find a building for a dataset that never splits.
+
+    Three id spaces meet in that tool. The indexer keys app.building_profile by
+    gml:id; the height deriver and citydb.geoms4tiles both key by the feature
+    name; app.dataset_cityobject carries the gml:id as gml_id and the name as
+    display_name. Only display_name bridges them.
+
+    Getting this wrong is silent. search_buildings used to take highlight ids
+    from app.logical_building_member alone, which only exists for split sources
+    like AS 18 A. On pogung-batch2 — 755 derived heights, zero logical buildings
+    because one feature is already one building — every search matched rows and
+    highlighted nothing, while select_buildings_by_height worked fine because it
+    reads building_profile directly. The first repair joined the height profile
+    on gml_id, which matches exactly nothing, and looked identical from outside.
+    """
+    source = (REPOSITORY / "apps" / "api" / "app" / "tools.py").read_text(encoding="utf-8")
+    search = source.split("def search_buildings", 1)[1].split("\ndef ", 1)[0]
+
+    assert "COALESCE(m.logical_id, h.object_id)" in search, (
+        "highlight ids must fall back to the derived building when a dataset "
+        "has no logical buildings"
+    )
+    assert "h.object_id = o.display_name" in search, (
+        "the height profile joins on display_name; gml_id is a different id space"
+    )
+    assert "h.object_id = o.gml_id" not in search

@@ -460,9 +460,17 @@ def search_buildings(connection: Connection, arguments: dict[str, Any]) -> dict[
     require_dataset(connection, dataset_id)
     # Every match is selected in the viewer; only the first rows are listed, the
     # same contract select_buildings_by_height already uses.
+    # The viewer key is the logical building where one exists, and the derived
+    # building itself where it does not. Only split sources like AS 18 A get
+    # logical_building rows — pogung-batch2 ships one whole feature per building,
+    # so it has 755 derived heights and zero logical buildings. Highlighting off
+    # logical_id alone meant every search on such a dataset selected nothing,
+    # while select_buildings_by_height, which keys off building_profile, worked.
+    # Both id spaces are the same name that citydb.geoms4tiles stamps as
+    # building_key, so either one lands on the right surfaces.
     query = text(f"""SELECT o.cityobject_id, o.gml_id, o.object_class, o.lod,
                             o.display_name, o.has_geometry,
-                            m.logical_id,
+                            COALESCE(m.logical_id, h.object_id) AS building_id,
                             p.profile -> 'attributes' AS attributes
                      FROM app.dataset_cityobject AS o
                      LEFT JOIN app.building_profile AS p
@@ -470,6 +478,15 @@ def search_buildings(connection: Connection, arguments: dict[str, Any]) -> dict[
                       AND p.generator_version = ANY(:loaders)
                      LEFT JOIN app.logical_building_member AS m
                        ON m.dataset_id = o.dataset_id AND m.cityobject_id = o.cityobject_id
+                     -- On display_name, not gml_id. Three id spaces meet here:
+                     -- the indexer keys its profiles by gml:id, while the height
+                     -- deriver and citydb.geoms4tiles both key by the feature
+                     -- name. dataset_cityobject carries the name as display_name,
+                     -- so it is the only column that bridges them. Joining on
+                     -- gml_id matches exactly nothing.
+                     LEFT JOIN app.building_profile AS h
+                       ON h.dataset_id = o.dataset_id AND h.object_id = o.display_name
+                      AND h.generator_version = ANY(:height_generators)
                      WHERE o.dataset_id = :dataset_id
                        AND (:name = '' OR o.display_name ILIKE '%%' || :name || '%%')
                        AND (:object_class = '' OR o.object_class = :object_class)
@@ -478,7 +495,8 @@ def search_buildings(connection: Connection, arguments: dict[str, Any]) -> dict[
     rows = connection.execute(
         query,
         {"dataset_id": dataset_id, "name": name_contains, "object_class": object_class,
-         "loaders": LOADER_GENERATORS} | attribute_parameters,
+         "loaders": LOADER_GENERATORS,
+         "height_generators": HEIGHT_GENERATORS} | attribute_parameters,
     ).mappings().all()
     matches = [
         {
@@ -488,13 +506,13 @@ def search_buildings(connection: Connection, arguments: dict[str, Any]) -> dict[
             "lod": row["lod"],
             "displayName": row["display_name"],
             "hasGeometry": row["has_geometry"],
-            "buildingId": row["logical_id"],
+            "buildingId": row["building_id"],
             "attributes": row["attributes"],
         }
         for row in rows
     ]
     highlighted = list(dict.fromkeys(
-        row["logical_id"] for row in rows if row["logical_id"] is not None
+        row["building_id"] for row in rows if row["building_id"] is not None
     ))
     result = {
         "datasetId": str(dataset_id),
@@ -506,12 +524,15 @@ def search_buildings(connection: Connection, arguments: dict[str, Any]) -> dict[
         "highlightedBuildingIds": highlighted,
         "matches": matches[:MAX_ROWS],
     }
-    if len(highlighted) < len(matches):
-        # Say which objects cannot be drawn rather than letting the model explain
-        # the gap between matchCount and what the viewer shows.
+    # Count the objects that genuinely have nowhere to be drawn, not the gap
+    # between matches and highlights: on a split source three features collapse
+    # into one building on purpose, and reporting that as "not shown" told the
+    # user something was missing when nothing was.
+    undrawable = sum(1 for row in rows if row["building_id"] is None)
+    if undrawable:
         result["selectionNote"] = (
-            f"{len(matches) - len(highlighted)} objek cocok tetapi belum punya bangunan "
-            "logis dengan tinggi turunan, jadi tidak ikut tersorot di viewer."
+            f"{undrawable} objek cocok tetapi belum punya tinggi bangunan turunan, "
+            "jadi tidak ikut tersorot di viewer."
         )
     return result
 
