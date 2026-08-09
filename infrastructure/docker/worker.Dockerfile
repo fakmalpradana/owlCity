@@ -14,5 +14,7 @@ COPY requirements.lock .
 RUN pip install --no-cache-dir --require-hashes --no-deps --requirement requirements.lock
 COPY --chown=10001:10001 . .
 
-ENV PYTHONPATH=/workspace/apps/worker
+# apps/api is on the path because the import job reuses app.importer rather
+# than growing a second copy of the same citydb-tool orchestration.
+ENV PYTHONPATH=/workspace/apps/api:/workspace/apps/worker
 USER 10001:10001

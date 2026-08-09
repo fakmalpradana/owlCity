@@ -1,9 +1,11 @@
 """Run a CityGML import for an uploaded file and report progress through app.job.
 
-ponytail: the import runs in this process, one at a time, instead of going
-through the Redis worker. The demo script starts db, redis, and the API but no
-worker, so routing through it would add a process to the demo path for no gain
-today. Move run_import into a worker handler when concurrent imports matter.
+This runs in the worker process (see worker/handlers.py), not in the API. The
+API only stores the upload and writes a queued job row, so restarting it mid
+import no longer strands that row at "running", and a 512 MB upload no longer
+occupies a web worker for the length of a citydb-tool run.
+
+save_upload still runs in the API, because that is where the bytes arrive.
 """
 
 from __future__ import annotations

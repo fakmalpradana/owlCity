@@ -44,6 +44,18 @@ fi
 curl -sf "${OLLAMA_BASE_URL}/api/tags" | grep -q "${OLLAMA_MODEL}" \
   || echo "WARNING: ${OLLAMA_MODEL} not installed; run: $OLLAMA_BIN pull ${OLLAMA_MODEL}"
 
+echo "==> worker"
+# On the host, not in Compose: build_tiles.py runs `docker run pg2b3dm`, and a
+# container that can reach the Docker socket can take over the host.
+pkill -f "python3 -m worker.main" 2>/dev/null || true
+WORKER_DATABASE_URL="${WORKER_DATABASE_URL:-postgresql+psycopg://owlcity_worker:${OWL_WORKER_DB_PASSWORD:-owlcity-worker-dev}@127.0.0.1:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-citydb}}"
+PYTHONPATH=apps/api:apps/worker \
+  DATABASE_URL="$WORKER_DATABASE_URL" \
+  CITYDB_TOOL_DATABASE_URL="$TOOL_DATABASE_URL" \
+  WORKER_CONCURRENCY=1 \
+  nohup perl -e 'use POSIX; setsid; exec @ARGV' -- \
+  python3 -m worker.main >/tmp/owlcity-worker.log 2>&1 &
+
 echo "==> api on http://127.0.0.1:${PORT}"
 pkill -f "uvicorn app.main:create_app" 2>/dev/null || true
 # setsid via perl: macOS has no setsid(1), and a plain background job dies with
@@ -59,3 +71,7 @@ echo
 curl -s "http://127.0.0.1:${PORT}/api/v1/copilot/providers"
 echo
 echo "UI: http://127.0.0.1:${PORT}/ui/"
+echo "worker log: /tmp/owlcity-worker.log"
+echo
+echo "No account yet? Create one:"
+echo "  DATABASE_URL=\"\$DATABASE_URL\" python3 scripts/create_user.py --email you@example.com --role admin"

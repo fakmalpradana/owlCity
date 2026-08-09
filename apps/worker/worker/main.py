@@ -11,6 +11,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import create_engine
 
+from worker.handlers import build_handlers
 from worker.healthcheck import HEARTBEAT_KEY, HEARTBEAT_TTL_S, heartbeat_payload
 from worker.job_repository import JobRepository
 from worker.queue import JOB_QUEUE_KEY, RedisJobQueue
@@ -83,8 +84,13 @@ async def async_main() -> None:
         socket_connect_timeout=3,
         socket_timeout=3,
     )
+    tool_database_url = os.environ.get("CITYDB_TOOL_DATABASE_URL")
+    if not tool_database_url:
+        raise RuntimeError("CITYDB_TOOL_DATABASE_URL must be set to run import jobs")
     repository = JobRepository(engine)
-    worker = SerialWorker(RedisJobQueue(redis), repository, {})
+    worker = SerialWorker(
+        RedisJobQueue(redis), repository, build_handlers(engine, tool_database_url)
+    )
     task = asyncio.current_task()
     if task is None:
         raise RuntimeError("Worker requires an asyncio task")

@@ -13,7 +13,6 @@ from uuid import UUID, uuid4
 import httpx
 from fastapi import (
     APIRouter,
-    BackgroundTasks,
     Depends,
     File,
     Form,
@@ -24,6 +23,7 @@ from fastapi import (
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
@@ -42,17 +42,6 @@ CHAT_LIMIT, CHAT_WINDOW_S = 10, 60
 IMPORT_LIMIT, IMPORT_WINDOW_S = 5, 600
 # Login is by IP, because a password guesser has no account yet.
 LOGIN_LIMIT, LOGIN_WINDOW_S = 10, 300
-
-
-class NoQueue:
-    """Records the job row without publishing it: this import runs in-process.
-
-    ponytail: see app/importer.py. Swap for the real Redis publisher the day the
-    demo actually runs a worker.
-    """
-
-    def rpush(self, key: str, value: str) -> None:
-        return None
 
 
 class ChatMessage(BaseModel):
@@ -239,27 +228,16 @@ def delete_dataset(
 @router.post("/datasets/import", status_code=202)
 async def import_dataset(
     request: Request,
-    background: BackgroundTasks,
     file: UploadFile = File(...),
     display_name: str = Form(..., alias="displayName", min_length=1, max_length=200),
     principal: auth.Principal = Depends(auth.require_role("editor")),
 ) -> dict[str, str]:
-    """Accept a CityGML upload and start the import that the CLI scripts do."""
+    """Store the upload and queue it. The worker does the import, not this process."""
     ratelimit.enforce(request, "import", str(principal.user_id),
                       IMPORT_LIMIT, IMPORT_WINDOW_S)
-    # Settings are read here rather than kept on app.state: the migration URL is a
-    # credential, and app.state is reachable from every request. Same pattern as
-    # app/queue.py:enqueue.
     settings = Settings()
     engine = request.app.state.db_engine
-    try:
-        database_url = settings.require_tool_database_url()
-    except Exception:
-        raise HTTPException(
-            status_code=503,
-            detail="TOOL_DATABASE_URL belum diisi, impor lewat UI tidak bisa dijalankan",
-        ) from None
-
+    redis = request.app.state.redis_client
     try:
         path = await run_in_threadpool(
             importer.save_upload, file.file, file.filename or "", settings.storage_root
@@ -270,11 +248,23 @@ async def import_dataset(
         raise HTTPException(status_code=500, detail=f"Gagal menyimpan berkas: {error}") from None
 
     job_id = uuid4()
-    persist_and_enqueue_job(
-        engine, NoQueue(), job_id=job_id, job_type="import",
-        input_metadata={"sourceFilename": path.name, "displayName": display_name},
-    )
-    background.add_task(importer.run_import, engine, job_id, path, display_name, database_url)
+    try:
+        persist_and_enqueue_job(
+            engine, redis, job_id=job_id, job_type="import",
+            # storagePath is what the worker opens; it is in another process, so
+            # the location cannot be passed as a function argument any more.
+            input_metadata={"sourceFilename": path.name, "displayName": display_name,
+                            "storagePath": str(path)},
+        )
+    except RedisError:
+        # The row exists and says "queued", so the worker will pick it up on its
+        # next start via queued_job_ids(). Telling the user it failed would be
+        # wrong; telling them it is running would be too.
+        raise HTTPException(
+            status_code=503,
+            detail="Antrean tidak tersedia. Impor tercatat dan akan berjalan "
+                   "saat worker kembali hidup.",
+        ) from None
     return {"jobId": str(job_id)}
 
 
