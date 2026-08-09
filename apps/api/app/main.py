@@ -24,6 +24,8 @@ from app.health_contracts import (
     default_health_probes,
 )
 from app.llm import CopilotConfig, ollama_status
+from app.logging_setup import configure as configure_logging
+from app.logging_setup import log_request
 from app.routes.api_v1 import router as api_v1_router
 from app.routes.health import router as health_router
 from app.settings import Settings
@@ -104,6 +106,7 @@ def create_app(
                         finally:
                             app.state.db_engine.dispose()
 
+    configure_logging(runtime_settings.log_level)
     app = FastAPI(lifespan=lifespan)
     app.state.health_probes = health_probes
     app.state.health_probe_coordinator = HealthProbeCoordinator()
@@ -130,6 +133,10 @@ def create_app(
         response = await call_next(request)
         response.headers["X-Correlation-ID"] = correlation_id
         return response
+
+    # Added after correlation_id, so it wraps it: the id is already on
+    # request.state by the time the log line is written in the finally block.
+    app.middleware("http")(log_request)
 
     app.state.session_secret = runtime_settings.session_secret
     app.state.copilot_config = CopilotConfig.from_settings(runtime_settings)

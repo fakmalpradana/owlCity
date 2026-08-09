@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     ollama_model: str
     worker_heartbeat_ttl_s: int
     session_secret: str = ""
+    log_level: str = "INFO"
     llm_default_provider: str = "ollama"
     gemini_enabled: bool = False
     gemini_model: str = ""
@@ -58,6 +59,14 @@ class Settings(BaseSettings):
         if value and len(value) < 32:
             raise ValueError("SESSION_SECRET must be at least 32 characters")
         return value
+
+    @field_validator("log_level")
+    @classmethod
+    def log_level_is_known(cls, value: str) -> str:
+        level = value.upper()
+        if level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            raise ValueError("LOG_LEVEL must be a standard logging level name")
+        return level
 
     @field_validator("llm_default_provider")
     @classmethod

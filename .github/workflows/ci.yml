@@ -1,0 +1,47 @@
+name: CI
+
+# The repo had 236 tests and nothing that ran them, so they only ran when
+# someone remembered. No Docker here on purpose: everything below is offline —
+# the migration tests render SQL with `alembic upgrade --sql` rather than
+# applying it, so no PostgreSQL is needed.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # arm64, not ubuntu-latest. requirements.lock is compiled for
+    # aarch64-manylinux (matching the arm64 images and the dev Macs), so its
+    # wheel hashes do not cover x86_64 and --require-hashes would fail there.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.lock
+
+      - name: Install pinned dependencies
+        # Same flags as the images: the lock is fully hashed, so a tampered
+        # wheel fails here rather than in production.
+        run: pip install --require-hashes --no-deps --requirement requirements.lock
+
+      - name: Lint
+        run: python -m ruff check apps/api apps/worker tests scripts
+
+      - name: Test
+        env:
+          PYTHONPATH: apps/api:apps/worker
+        run: python -m pytest tests/foundation apps/api/tests apps/worker/tests -q
+
+      - name: Compose config is valid
+        run: docker compose --env-file .env.example config -q
