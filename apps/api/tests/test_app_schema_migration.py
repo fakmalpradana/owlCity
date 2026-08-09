@@ -343,6 +343,19 @@ EXPECTED_GRANTS = {
     "GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA citydb_pkg TO owlcity_tool",
     "GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO owlcity_tool",
     "GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA citydb TO owlcity_tool",
+    # 0004: accounts. Only the api role writes them; the reader reads its own
+    # row during login. Nothing else may see a password hash.
+    "GRANT SELECT, INSERT, UPDATE, DELETE ON app.user TO owlcity_api",
+    "GRANT SELECT ON app.user TO owlcity_reader",
+    # 0005: enough for the CLI scripts to run as owlcity_tool instead of the
+    # postgres superuser. app.user is deliberately not in this list.
+    "GRANT USAGE ON SCHEMA app TO owlcity_tool",
+    "GRANT SELECT, INSERT, UPDATE, DELETE ON app.upload, app.dataset, app.job, "
+    "app.job_event, app.dataset_cityobject, app.dataset_statistics, "
+    "app.logical_building, app.logical_building_member, app.field_provenance, "
+    "app.visual_cache, app.export, app.building_profile TO owlcity_tool",
+    "GRANT USAGE ON SEQUENCE app.job_event_event_id_seq TO owlcity_tool",
+    "GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA citydb_pkg TO owlcity_tool",
 }
 
 WORKER_CRUD_TABLES = {

@@ -32,15 +32,32 @@ class Settings(BaseSettings):
     database_url: str
     reader_database_url: str
     migration_database_url: str | None = None
+    # The URL handed to the CLI scripts. Deliberately not the migration URL:
+    # that one is the postgres superuser, and the API must never hold it.
+    tool_database_url: str | None = None
     redis_url: str
     allowed_origins: Annotated[tuple[str, ...], NoDecode]
     ollama_base_url: str
     ollama_model: str
     worker_heartbeat_ttl_s: int
+    session_secret: str = ""
     llm_default_provider: str = "ollama"
     gemini_enabled: bool = False
     gemini_model: str = ""
     gemini_api_key: str = ""
+
+    @field_validator("session_secret")
+    @classmethod
+    def session_secret_is_absent_or_strong(cls, value: str) -> str:
+        """Empty is allowed so tests and the CLI can construct Settings.
+
+        A short secret is not: the whole session scheme rests on it, and a
+        guessable one lets anyone mint an admin cookie. Auth routes return 503
+        rather than run without it.
+        """
+        if value and len(value) < 32:
+            raise ValueError("SESSION_SECRET must be at least 32 characters")
+        return value
 
     @field_validator("llm_default_provider")
     @classmethod
@@ -77,6 +94,15 @@ class Settings(BaseSettings):
             return value
         if postgres_url(value, "MIGRATION_DATABASE_URL").username != "postgres":
             raise ValueError("MIGRATION_DATABASE_URL must use postgres")
+        return value
+
+    @field_validator("tool_database_url")
+    @classmethod
+    def tool_url_uses_tool_role(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        if postgres_url(value, "TOOL_DATABASE_URL").username != "owlcity_tool":
+            raise ValueError("TOOL_DATABASE_URL must use owlcity_tool")
         return value
 
     @field_validator("redis_url")
@@ -162,9 +188,18 @@ class Settings(BaseSettings):
                 or (migration.host, migration.port, migration.database) != target
             ):
                 raise ValueError("MIGRATION_DATABASE_URL must differ from DATABASE_URL")
+        if self.tool_database_url is not None:
+            tool = postgres_url(self.tool_database_url, "TOOL_DATABASE_URL")
+            if (tool.host, tool.port, tool.database) != target:
+                raise ValueError("TOOL_DATABASE_URL must target the same database as DATABASE_URL")
         return self
 
     def require_migration_database_url(self) -> str:
         if self.migration_database_url is None:
             raise ValueError("MIGRATION_DATABASE_URL must be supplied explicitly")
         return self.migration_database_url
+
+    def require_tool_database_url(self) -> str:
+        if self.tool_database_url is None:
+            raise ValueError("TOOL_DATABASE_URL must be supplied explicitly")
+        return self.tool_database_url

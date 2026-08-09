@@ -131,6 +131,7 @@ def create_app(
         response.headers["X-Correlation-ID"] = correlation_id
         return response
 
+    app.state.session_secret = runtime_settings.session_secret
     app.state.copilot_config = CopilotConfig.from_settings(runtime_settings)
     if probes is None:
         health_probes.register_llm_probe(make_llm_probe(runtime_settings))

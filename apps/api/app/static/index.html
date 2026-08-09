@@ -47,9 +47,37 @@
   #importForm input { font: inherit; font-size: .78rem; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: .35rem .45rem; }
   #exportButtons { display: flex; gap: .4rem; margin-top: .5rem; }
   #exportButtons button { flex: 1; font-size: .78rem; }
+  /* display:flex above beats the plain `hidden` attribute, so a viewer would
+     still see controls they are not allowed to use. */
+  #importForm[hidden], #exportButtons[hidden] { display: none; }
+  /* The gate covers everything until /auth/me succeeds, so no dataset name or
+     provider status is ever painted for someone who is not signed in. */
+  #gate { position: fixed; inset: 0; z-index: 10; background: var(--bg); display: flex; align-items: center; justify-content: center; }
+  #gate[hidden] { display: none; }
+  #loginForm { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1.5rem; width: min(22rem, 92vw); display: flex; flex-direction: column; gap: .4rem; }
+  #loginForm h2 { margin: 0 0 .25rem; font-size: 1.05rem; }
+  #gateNote { margin: 0 0 .5rem; color: var(--muted); font-size: .8rem; }
+  #loginForm input { font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: .45rem .55rem; }
+  #loginSubmit { margin-top: .6rem; background: var(--accent); border-color: var(--accent); color: #06121f; font-weight: 600; }
+  #loginError { color: var(--err); font-size: .8rem; margin: .4rem 0 0; }
+  #account { display: flex; gap: .4rem; align-items: center; }
+  #who { font-size: .78rem; color: var(--muted); }
+  #logout { padding: .25rem .5rem; font-size: .75rem; }
 </style>
 </head>
 <body>
+<div id="gate" hidden>
+  <form id="loginForm">
+    <h2>🦉 OwlCity</h2>
+    <p id="gateNote">Masuk untuk melanjutkan.</p>
+    <label for="loginEmail">Surel</label>
+    <input id="loginEmail" type="email" autocomplete="username" required>
+    <label for="loginPassword">Kata sandi</label>
+    <input id="loginPassword" type="password" autocomplete="current-password" required>
+    <button id="loginSubmit" type="submit">Masuk</button>
+    <p id="loginError" role="alert" hidden></p>
+  </form>
+</div>
 <header>
   <h1>🦉 OwlCity Copilot</h1>
   <div>
@@ -64,6 +92,10 @@
   <div>
     <label data-i18n="localeLabel">Bahasa antarmuka</label>
     <select id="locale"><option value="id">Bahasa Indonesia</option><option value="en">English</option></select>
+  </div>
+  <div>
+    <label data-i18n="accountLabel">Akun</label>
+    <div id="account"><span id="who"></span> <button id="logout" type="button">Keluar</button></div>
   </div>
 </header>
 <main>
@@ -108,6 +140,7 @@ import { createViewer } from "./viewer.js";
 const TEXT = {
   id: {
     providerLabel: "Provider LLM", datasetLabel: "Dataset", localeLabel: "Bahasa antarmuka",
+    accountLabel: "Akun",
     providerStatus: "Status provider", datasetInfo: "Info dataset", promptNote: "Catatan",
     promptNoteBody: "Prompt sistem Copilot selalu Bahasa Indonesia, tidak terpengaruh bahasa antarmuka. Semua angka berasal dari tool read-only di atas basis data.",
     send: "Kirim", placeholder: "Tanya tentang dataset CityGML…",
@@ -135,6 +168,7 @@ const TEXT = {
   },
   en: {
     providerLabel: "LLM provider", datasetLabel: "Dataset", localeLabel: "Interface language",
+    accountLabel: "Account",
     providerStatus: "Provider status", datasetInfo: "Dataset info", promptNote: "Note",
     promptNoteBody: "The Copilot system prompt is always Bahasa Indonesia regardless of interface language. Every number comes from read-only tools over the database.",
     send: "Send", placeholder: "Ask about the CityGML dataset…",
@@ -455,9 +489,69 @@ el("exportGeojson").onclick = () => download("geojson");
 el("exportCityjson").onclick = () => download("cityjson");
 el("exportCitygml").onclick = () => download("citygml");
 el("locale").onchange = (event) => { locale = event.target.value; applyLocale(); };
-applyLocale();
-loadProviders();
-loadDatasets();
+
+// --- sign in -----------------------------------------------------------------
+// Everything above this point assumes a session exists. Nothing runs until
+// /auth/me confirms one, so an unauthenticated visitor sees only the form.
+
+function showGate(message) {
+  el("gate").hidden = false;
+  const error = el("loginError");
+  error.hidden = !message;
+  error.textContent = message || "";
+  el("loginEmail").focus();
+}
+
+async function boot() {
+  const me = await fetch("/api/v1/auth/me");
+  if (!me.ok) { showGate(""); return; }
+  const account = await me.json();
+  el("gate").hidden = true;
+  el("who").textContent = `${account.email} · ${account.role}`;
+  // A viewer cannot import or export, so the controls are hidden rather than
+  // left to fail with a 403 after the user has filled the form in.
+  const mayWrite = account.role === "editor" || account.role === "admin";
+  for (const id of ["importForm", "exportButtons"]) {
+    const node = el(id);
+    if (node) node.hidden = !mayWrite;
+  }
+  applyLocale();
+  loadProviders();
+  loadDatasets();
+}
+
+el("loginForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const button = el("loginSubmit");
+  button.disabled = true;
+  try {
+    const response = await fetch("/api/v1/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: el("loginEmail").value,
+        password: el("loginPassword").value,
+      }),
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      showGate(body.detail || "Gagal masuk.");
+      return;
+    }
+    el("loginPassword").value = "";
+    el("loginError").hidden = true;
+    await boot();
+  } finally {
+    button.disabled = false;
+  }
+};
+
+el("logout").onclick = async () => {
+  await fetch("/api/v1/auth/logout", { method: "POST" });
+  location.reload();
+};
+
+boot();
 </script>
 </body>
 </html>

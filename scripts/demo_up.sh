@@ -24,6 +24,18 @@ until docker compose exec -T db pg_isready -U postgres -d "${POSTGRES_DB:-citydb
   sleep 1
 done
 
+if [ -z "${SESSION_SECRET:-}" ]; then
+  echo "ERROR: SESSION_SECRET is not set in .env.demo." >&2
+  echo "  Generate one:  python3 -c 'import secrets; print(secrets.token_urlsafe(48))'" >&2
+  echo "  Auth routes return 503 without it, so nobody can sign in." >&2
+  exit 1
+fi
+if [ -z "${TOOL_DATABASE_URL:-}" ]; then
+  echo "ERROR: TOOL_DATABASE_URL is not set in .env.demo (the owlcity_tool role)." >&2
+  echo "  Import and delete run the CLI scripts under it instead of postgres." >&2
+  exit 1
+fi
+
 echo "==> ollama"
 if ! curl -sf --max-time 2 "${OLLAMA_BASE_URL}/api/tags" >/dev/null; then
   nohup "$OLLAMA_BIN" serve >/tmp/ollama-serve.log 2>&1 &

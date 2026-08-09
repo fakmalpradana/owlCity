@@ -259,6 +259,21 @@ yang sudah dibatasi — bukan CityGML mentah atau kredensial database.
 
 ### API
 
+Semua endpoint di bawah `/api/v1` butuh sesi, kecuali `health` dan
+`auth/login`. Perannya berjenjang: `viewer` boleh membaca dan bertanya ke
+Copilot, `editor` menambah impor dan ekspor, `admin` menambah penghapusan
+dataset. Belum ada pendaftaran mandiri; akun dibuat di mesin:
+
+```bash
+DATABASE_URL="postgresql+psycopg://owlcity_api:<password>@127.0.0.1:5432/citydb" python3 scripts/create_user.py --email anda@contoh.com --role admin
+```
+
+| Endpoint | Kegunaan | Peran |
+|---|---|---|
+| `POST /api/v1/auth/login` | masuk, menyetel cookie sesi | — |
+| `POST /api/v1/auth/logout` | keluar | — |
+| `GET /api/v1/auth/me` | akun dan peran saat ini | viewer |
+
 | Endpoint | Kegunaan |
 |---|---|
 | `GET /api/v1/health` | status database, redis, worker, dan LLM |

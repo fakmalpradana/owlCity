@@ -28,13 +28,20 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
-from app import exports, importer, llm, tools
+from app import auth, exports, importer, llm, ratelimit, tools
 from app.db import get_connection, get_reader_connection
 from app.queue import persist_and_enqueue_job
 from app.settings import Settings
 
 router = APIRouter(prefix="/api/v1", tags=["demo"])
 MAX_TOOL_ROUNDS = 3
+
+# One Copilot turn is tens of seconds of local inference; one import is a
+# citydb-tool run over a file up to 512 MB. Both are per-account.
+CHAT_LIMIT, CHAT_WINDOW_S = 10, 60
+IMPORT_LIMIT, IMPORT_WINDOW_S = 5, 600
+# Login is by IP, because a password guesser has no account yet.
+LOGIN_LIMIT, LOGIN_WINDOW_S = 10, 300
 
 
 class NoQueue:
@@ -67,14 +74,61 @@ def config_of(request: Request) -> llm.CopilotConfig:
     return request.app.state.copilot_config
 
 
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=1024)
+
+
+@router.post("/auth/login")
+def login(
+    body: LoginRequest, request: Request, response: Response,
+    connection: Connection = Depends(get_connection),
+) -> dict[str, Any]:
+    client = request.client.host if request.client else "unknown"
+    ratelimit.enforce(request, "login", client, LOGIN_LIMIT, LOGIN_WINDOW_S)
+    secret = auth.session_secret(request)
+    try:
+        principal = auth.authenticate(connection, body.email, body.password)
+    except auth.AuthError as error:
+        raise HTTPException(status_code=401, detail=str(error)) from None
+    with connection.begin():
+        auth.touch_last_login(connection, principal.user_id)
+    response.set_cookie(
+        auth.COOKIE_NAME, auth.issue_session(principal, secret),
+        max_age=auth.SESSION_TTL_S, httponly=True, samesite="lax",
+        # Secure would make the cookie unusable over plain http://127.0.0.1,
+        # which is how the demo script runs. In deployment the reverse proxy
+        # terminates TLS and every origin is https anyway.
+        secure=request.url.scheme == "https", path="/",
+    )
+    return {"email": principal.email, "role": principal.role}
+
+
+@router.post("/auth/logout")
+def logout(response: Response) -> dict[str, bool]:
+    response.delete_cookie(auth.COOKIE_NAME, path="/")
+    return {"loggedOut": True}
+
+
+@router.get("/auth/me")
+def read_me(principal: auth.Principal = Depends(auth.current_principal)) -> dict[str, Any]:
+    return {"email": principal.email, "role": principal.role}
+
+
 @router.get("/datasets")
-def read_datasets(connection: Connection = Depends(get_reader_connection)) -> dict[str, Any]:
+def read_datasets(
+    connection: Connection = Depends(get_reader_connection),
+    _: auth.Principal = Depends(auth.require_role("viewer")),
+) -> dict[str, Any]:
     return {"datasets": tools.list_datasets(connection)}
 
 
 @router.get("/datasets/{dataset_id}/summary")
 def read_dataset_summary(
-    dataset_id: str, connection: Connection = Depends(get_reader_connection)
+    dataset_id: str, connection: Connection = Depends(get_reader_connection),
+    _: auth.Principal = Depends(auth.require_role("viewer")),
 ) -> dict[str, Any]:
     try:
         return tools.get_dataset_summary(connection, {"datasetId": dataset_id})
@@ -84,7 +138,8 @@ def read_dataset_summary(
 
 @router.get("/datasets/{dataset_id}/objects/{gml_id}")
 def read_object_details(
-    dataset_id: str, gml_id: str, connection: Connection = Depends(get_reader_connection)
+    dataset_id: str, gml_id: str, connection: Connection = Depends(get_reader_connection),
+    _: auth.Principal = Depends(auth.require_role("viewer")),
 ) -> dict[str, Any]:
     try:
         return tools.get_building_details(connection, {"datasetId": dataset_id, "gmlId": gml_id})
@@ -94,7 +149,8 @@ def read_object_details(
 
 @router.get("/datasets/{dataset_id}/buildings")
 def read_building_footprints(
-    dataset_id: str, connection: Connection = Depends(get_reader_connection)
+    dataset_id: str, connection: Connection = Depends(get_reader_connection),
+    _: auth.Principal = Depends(auth.require_role("viewer")),
 ) -> dict[str, Any]:
     try:
         return tools.building_footprints(connection, tools.dataset_uuid({"datasetId": dataset_id}))
@@ -110,6 +166,7 @@ TILE_MEDIA_TYPES = {".json": "application/json", ".glb": "model/gltf-binary",
 def read_tile(
     dataset_id: str, tile_path: str, request: Request,
     connection: Connection = Depends(get_reader_connection),
+    _: auth.Principal = Depends(auth.require_role("viewer")),
 ) -> Response:
     """Serve one file of a dataset's ready 3D Tiles cache.
 
@@ -137,12 +194,17 @@ def read_tile(
     return Response(
         content=target.read_bytes(),
         media_type=TILE_MEDIA_TYPES.get(target.suffix, "application/octet-stream"),
-        headers={"Cache-Control": "public, max-age=3600"},
+        # "private": the route now needs a session, so no shared cache may keep
+        # a copy that a later, unauthenticated request could be served from.
+        headers={"Cache-Control": "private, max-age=3600"},
     )
 
 
 @router.delete("/datasets/{dataset_id}")
-def delete_dataset(dataset_id: str, request: Request) -> dict[str, Any]:
+def delete_dataset(
+    dataset_id: str, request: Request,
+    _: auth.Principal = Depends(auth.require_role("admin")),
+) -> dict[str, Any]:
     """Remove a dataset from citydb, from app, and from the tile cache.
 
     Synchronous and irreversible: re-importing the source file is the only undo.
@@ -157,11 +219,11 @@ def delete_dataset(dataset_id: str, request: Request) -> dict[str, Any]:
         ) from None
     settings = Settings()
     try:
-        database_url = settings.require_migration_database_url()
+        database_url = settings.require_tool_database_url()
     except Exception:
         raise HTTPException(
             status_code=503,
-            detail="MIGRATION_DATABASE_URL belum diisi, penghapusan tidak bisa dijalankan",
+            detail="TOOL_DATABASE_URL belum diisi, penghapusan tidak bisa dijalankan",
         ) from None
 
     completed = importer.run_script("delete_dataset.py",
@@ -180,19 +242,22 @@ async def import_dataset(
     background: BackgroundTasks,
     file: UploadFile = File(...),
     display_name: str = Form(..., alias="displayName", min_length=1, max_length=200),
+    principal: auth.Principal = Depends(auth.require_role("editor")),
 ) -> dict[str, str]:
     """Accept a CityGML upload and start the import that the CLI scripts do."""
+    ratelimit.enforce(request, "import", str(principal.user_id),
+                      IMPORT_LIMIT, IMPORT_WINDOW_S)
     # Settings are read here rather than kept on app.state: the migration URL is a
     # credential, and app.state is reachable from every request. Same pattern as
     # app/queue.py:enqueue.
     settings = Settings()
     engine = request.app.state.db_engine
     try:
-        database_url = settings.require_migration_database_url()
+        database_url = settings.require_tool_database_url()
     except Exception:
         raise HTTPException(
             status_code=503,
-            detail="MIGRATION_DATABASE_URL belum diisi, impor lewat UI tidak bisa dijalankan",
+            detail="TOOL_DATABASE_URL belum diisi, impor lewat UI tidak bisa dijalankan",
         ) from None
 
     try:
@@ -214,7 +279,10 @@ async def import_dataset(
 
 
 @router.get("/jobs/{job_id}")
-def read_job(job_id: str, connection: Connection = Depends(get_connection)) -> dict[str, Any]:
+def read_job(
+    job_id: str, connection: Connection = Depends(get_connection),
+    _: auth.Principal = Depends(auth.require_role("viewer")),
+) -> dict[str, Any]:
     try:
         identifier = UUID(job_id)
     except ValueError:
@@ -277,7 +345,8 @@ def export_citygml(dataset_id: UUID, storage_root: Path) -> Response:
 
 @router.post("/exports")
 def create_export(
-    body: ExportRequest, connection: Connection = Depends(get_reader_connection)
+    body: ExportRequest, connection: Connection = Depends(get_reader_connection),
+    _: auth.Principal = Depends(auth.require_role("editor")),
 ) -> Response:
     """Download the current selection, or the whole dataset, as a real file.
 
@@ -324,7 +393,10 @@ def create_export(
 
 
 @router.get("/copilot/providers")
-async def read_providers(request: Request) -> dict[str, Any]:
+async def read_providers(
+    request: Request,
+    _: auth.Principal = Depends(auth.require_role("viewer")),
+) -> dict[str, Any]:
     settings = config_of(request)
     async with httpx.AsyncClient() as client:
         ollama = await llm.ollama_status(settings.ollama_base_url, settings.ollama_model, client)
@@ -472,7 +544,13 @@ def engine_tool(engine: Any, call: dict[str, Any],
 
 
 @router.post("/copilot/chat")
-async def copilot_chat(request: Request, body: ChatRequest) -> StreamingResponse:
+async def copilot_chat(
+    request: Request, body: ChatRequest,
+    principal: auth.Principal = Depends(auth.require_role("viewer")),
+) -> StreamingResponse:
+    # Enforced before the stream opens: once the response starts streaming a
+    # 429 can no longer be sent as a status code.
+    ratelimit.enforce(request, "chat", str(principal.user_id), CHAT_LIMIT, CHAT_WINDOW_S)
     return StreamingResponse(
         turn_events(request, body),
         media_type="text/event-stream",

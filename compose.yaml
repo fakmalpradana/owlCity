@@ -67,6 +67,13 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://owlcity_api:${OWL_API_DB_PASSWORD:-owlcity-api-dev}@db:5432/${POSTGRES_DB:-citydb}
       READER_DATABASE_URL: postgresql+psycopg://owlcity_reader:${OWL_READER_DB_PASSWORD:-owlcity-reader-dev}@db:5432/${POSTGRES_DB:-citydb}
+      # The CLI scripts run as owlcity_tool, never as the postgres superuser.
+      # MIGRATION_DATABASE_URL stays out of this container entirely.
+      TOOL_DATABASE_URL: postgresql+psycopg://owlcity_tool:${OWL_TOOL_DB_PASSWORD:-owlcity-tool-dev}@db:5432/${POSTGRES_DB:-citydb}
+      # No default on purpose: a shared fallback secret would let anyone who
+      # read this file mint an admin cookie. Empty is safe — the auth routes
+      # return 503 until it is set.
+      SESSION_SECRET: ${SESSION_SECRET:-}
       REDIS_URL: redis://redis:6379/0
       STORAGE_ROOT: /workspace/storage
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
