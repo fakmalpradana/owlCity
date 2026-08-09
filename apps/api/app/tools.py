@@ -7,6 +7,7 @@ every result is row-limited here, not by the model.
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 from uuid import UUID
 
@@ -631,6 +632,33 @@ def select_buildings_by_height(connection: Connection, arguments: dict[str, Any]
     }
 
 
+@lru_cache(maxsize=32)
+def _transformer_to_wgs84(crs: str):
+    """One transformer per dataset CRS. Building them is the expensive part."""
+    from pyproj import Transformer  # noqa: PLC0415 - keeps import cost off startup
+
+    return Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
+
+
+def to_wgs84(point: list[float], crs: str | None) -> list[float] | None:
+    """[easting, northing] -> [lon, lat], or None when the CRS is unusable.
+
+    Returning None rather than guessing: a viewer that cannot place a dataset
+    should say so, not draw it in the Gulf of Guinea.
+    """
+    if not crs or point is None:
+        return None
+    if crs.upper() in {"EPSG:4326", "CRS84", "OGC:CRS84"}:
+        return [round(point[0], 8), round(point[1], 8)]
+    try:
+        longitude, latitude = _transformer_to_wgs84(crs).transform(point[0], point[1])
+    except Exception:  # noqa: BLE001 - an unknown CRS must not break the response
+        return None
+    if not (-180 <= longitude <= 180 and -90 <= latitude <= 90):
+        return None
+    return [round(longitude, 8), round(latitude, 8)]
+
+
 def building_footprints(connection: Connection, dataset_id: UUID) -> dict[str, Any]:
     """Footprints and heights for the 3D viewer, centred on the dataset origin."""
     rows = connection.execute(
@@ -662,10 +690,16 @@ def building_footprints(connection: Connection, dataset_id: UUID) -> dict[str, A
         # Centimetre precision is plenty for the viewer and keeps the payload small.
         building["ring"] = [[round(point[0] - origin[0], 2), round(point[1] - origin[1], 2)]
                             for point in building["ring"]]
+    crs = rows[0]["profile"].get("footprintCrs")
     return {
         "datasetId": str(dataset_id),
-        "crs": rows[0]["profile"].get("footprintCrs"),
+        "crs": crs,
         "origin": origin,
+        # Where `origin` actually is on the globe, so the viewer can drop these
+        # local metres onto a basemap. Only the origin is converted, not every
+        # ring: the viewer places the metres in an east-north-up frame at this
+        # point, which is accurate to centimetres across a district.
+        "originWgs84": to_wgs84(origin, crs),
         "extentM": [max(xs) - min(xs), max(ys) - min(ys)],
         "buildings": buildings,
     }

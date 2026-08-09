@@ -32,6 +32,31 @@ from app.settings import Settings
 
 EngineFactory = Callable[[Settings], Engine]
 
+# Cesium is versioned by its directory contents and never edited in place, so it
+# can be cached hard. Everything else in /ui is the application itself.
+IMMUTABLE_PREFIX = "/vendor/"
+
+
+class RevalidatingStaticFiles(StaticFiles):
+    """Make the browser re-check app files, and cache vendored libraries hard.
+
+    Without this, a returning visitor keeps running the previous index.html and
+    viewer.js out of cache after a deploy. That is not theoretical: shipping the
+    Cesium viewer served a stale three.js module to an already-open browser and
+    the map came up blank. ETags make the recheck a 304, so the cost is one
+    conditional request per small file.
+    """
+
+    def file_response(self, full_path, stat_result, scope, status_code=200):  # type: ignore[override]
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        path = scope.get("path", "")
+        response.headers["Cache-Control"] = (
+            "public, max-age=31536000, immutable"
+            if IMMUTABLE_PREFIX in path
+            else "no-cache"
+        )
+        return response
+
 
 def make_llm_probe(settings: Settings) -> Callable[[], Awaitable[HealthComponent]]:
     """Report the configured default provider without contacting Gemini."""
@@ -147,5 +172,5 @@ def create_app(
     # Mounted under /ui, not "/", so later route registration is never shadowed.
     static_root = Path(__file__).parent / "static"
     if static_root.is_dir():
-        app.mount("/ui", StaticFiles(directory=static_root, html=True), name="ui")
+        app.mount("/ui", RevalidatingStaticFiles(directory=static_root, html=True), name="ui")
     return app

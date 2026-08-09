@@ -4,115 +4,394 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>OwlCity Copilot</title>
+<link rel="stylesheet" href="./vendor/cesium/Widgets/widgets.css" />
 <style>
+  /* Light is the default and dark follows the OS. Every colour is a token, so
+     the two themes are one block of overrides rather than a second stylesheet. */
   :root {
-    --bg: #0f1216; --panel: #171c22; --line: #262d36; --text: #e6eaf0;
-    --muted: #9aa6b5; --accent: #4c9ffe; --ok: #3ec98a; --warn: #f0b23c; --err: #f0625d;
-    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    --bg: #ffffff;
+    --bg-sunken: #f5f5f7;
+    --surface: #ffffff;
+    --surface-raised: #ffffff;
+    --line: #e3e3e6;
+    --line-strong: #d0d0d4;
+    --text: #1d1d1f;
+    --text-dim: #6e6e73;
+    --text-faint: #8e8e93;
+    --accent: #0071e3;
+    --accent-text: #ffffff;
+    --accent-soft: #eaf3fe;
+    --ok: #1a8f4c;
+    --warn: #b26a00;
+    --err: #d1332e;
+    --err-soft: #fdeeee;
+    --shadow-sm: 0 1px 2px rgba(0,0,0,.05);
+    --shadow-md: 0 4px 16px rgba(0,0,0,.08);
+    --shadow-lg: 0 12px 40px rgba(0,0,0,.14);
+    --radius: 12px;
+    --radius-sm: 8px;
+    --radius-lg: 18px;
   }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #000000;
+      --bg-sunken: #0a0a0c;
+      --surface: #141416;
+      --surface-raised: #1c1c1f;
+      --line: #2a2a2e;
+      --line-strong: #3a3a3f;
+      --text: #f5f5f7;
+      --text-dim: #a1a1a6;
+      --text-faint: #7c7c82;
+      --accent: #2f89f5;
+      --accent-text: #ffffff;
+      --accent-soft: #12243a;
+      --ok: #34c77b;
+      --warn: #e0a33a;
+      --err: #ff6b66;
+      --err-soft: #2a1618;
+      --shadow-sm: 0 1px 2px rgba(0,0,0,.4);
+      --shadow-md: 0 4px 16px rgba(0,0,0,.5);
+      --shadow-lg: 0 12px 40px rgba(0,0,0,.6);
+    }
+  }
+
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
-  header { padding: .75rem 1rem; border-bottom: 1px solid var(--line); display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }
-  header h1 { font-size: 1rem; margin: 0; letter-spacing: .02em; }
-  header .spacer { flex: 1; }
-  label { font-size: .78rem; color: var(--muted); display: block; margin-bottom: .15rem; }
-  select, button, textarea { font: inherit; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: .4rem .55rem; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg-sunken);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter,
+                 system-ui, sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    display: flex;
+    flex-direction: column;
+    letter-spacing: -0.01em;
+  }
+  code, pre { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; }
+
+  /* ---------- controls ---------- */
+  button, select, textarea, input {
+    font: inherit;
+    letter-spacing: inherit;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    padding: .45rem .7rem;
+    transition: background .15s ease, border-color .15s ease, box-shadow .15s ease,
+                opacity .15s ease;
+  }
   button { cursor: pointer; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #06121f; font-weight: 600; }
-  button:disabled { opacity: .5; cursor: not-allowed; }
-  main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 22rem; min-height: 0; }
-  #left { display: grid; grid-template-rows: minmax(0, 1.1fr) minmax(0, 1fr); min-height: 0; }
-  #viewer { position: relative; border-bottom: 1px solid var(--line); background: #0b0e12; min-height: 0; }
-  #viewer canvas { display: block; width: 100%; height: 100%; }
-  #viewerNote { position: absolute; left: .6rem; top: .6rem; font-size: .72rem; color: var(--muted); background: rgba(11,14,18,.8); padding: .25rem .45rem; border-radius: 4px; pointer-events: none; }
-  #pick { position: absolute; right: .6rem; top: .6rem; font-size: .74rem; background: rgba(11,14,18,.85); border: 1px solid var(--line); padding: .35rem .5rem; border-radius: 5px; max-width: 18rem; }
-  #log { overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: .75rem; }
-  .msg { max-width: 46rem; padding: .6rem .8rem; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); white-space: pre-wrap; line-height: 1.5; }
-  .msg.user { align-self: flex-end; background: #1d2836; border-color: #2b3b50; }
-  .msg .who { font-size: .7rem; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin-bottom: .3rem; }
-  .tool { font-size: .8rem; border-left: 3px solid var(--accent); background: #131820; padding: .45rem .6rem; border-radius: 4px; max-width: 46rem; }
-  .tool pre { margin: .3rem 0 0; white-space: pre-wrap; word-break: break-word; color: var(--muted); max-height: 12rem; overflow: auto; }
-  .err { border-left: 3px solid var(--err); background: #1e1416; }
-  aside { border-left: 1px solid var(--line); padding: 1rem; overflow-y: auto; font-size: .84rem; }
-  aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 .5rem; }
-  .status { display: flex; gap: .5rem; align-items: baseline; margin-bottom: .5rem; }
-  .dot { width: .55rem; height: .55rem; border-radius: 50%; flex: none; margin-top: .35rem; }
-  .dot.on { background: var(--ok); } .dot.off { background: var(--err); }
-  .detail { color: var(--muted); font-size: .78rem; }
-  footer { border-top: 1px solid var(--line); padding: .75rem 1rem; display: flex; gap: .5rem; align-items: flex-end; }
-  textarea { flex: 1; resize: vertical; min-height: 2.6rem; max-height: 9rem; }
-  .hint { font-size: .75rem; color: var(--muted); padding: 0 1rem .5rem; }
-  .hint button { padding: .2rem .45rem; font-size: .75rem; margin-right: .3rem; }
-  #importForm { display: flex; flex-direction: column; gap: .4rem; margin-bottom: .5rem; }
-  #importForm input { font: inherit; font-size: .78rem; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: .35rem .45rem; }
-  #exportButtons { display: flex; gap: .4rem; margin-top: .5rem; }
-  #exportButtons button { flex: 1; font-size: .78rem; }
-  /* Hide the whole section, heading included: hiding only the controls left
-     a bare "Impor dataset" title with nothing under it. */
+  button:hover:not(:disabled) { background: var(--bg-sunken); border-color: var(--line-strong); }
+  button:active:not(:disabled) { transform: translateY(.5px); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  :is(button, select, textarea, input):focus-visible {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-text);
+    font-weight: 550;
+  }
+  button.primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
+  select {
+    appearance: none;
+    padding-right: 1.9rem;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path d='M2.5 4.5L6 8l3.5-3.5' fill='none' stroke='%236e6e73' stroke-width='1.5' stroke-linecap='round'/></svg>");
+    background-repeat: no-repeat;
+    background-position: right .55rem center;
+  }
+  label {
+    display: block;
+    font-size: .7rem;
+    font-weight: 550;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+    color: var(--text-faint);
+    margin-bottom: .25rem;
+  }
+
+  /* ---------- header ---------- */
+  header {
+    display: flex;
+    align-items: flex-end;
+    gap: 1.1rem;
+    padding: .7rem 1.25rem;
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
+    backdrop-filter: saturate(1.6) blur(18px);
+    border-bottom: 1px solid var(--line);
+    flex-wrap: wrap;
+    position: relative;
+    z-index: 5;
+  }
+  .brand { display: flex; align-items: center; gap: .5rem; margin-right: .4rem; padding-bottom: .1rem; }
+  .brand h1 { font-size: 1.02rem; font-weight: 600; margin: 0; letter-spacing: -0.02em; }
+  .brand .mark { font-size: 1.2rem; line-height: 1; }
+  header .spacer { flex: 1 1 auto; }
+  #account { display: flex; align-items: center; gap: .55rem; }
+  #who { font-size: .8rem; color: var(--text-dim); white-space: nowrap; }
+  #logout { padding: .35rem .65rem; font-size: .8rem; }
+
+  /* ---------- layout ---------- */
+  main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 23rem;
+    min-height: 0;
+    gap: 0;
+  }
+  #left { display: grid; grid-template-rows: minmax(0, 1.25fr) minmax(0, 1fr); min-height: 0; }
+
+  /* ---------- map ---------- */
+  #viewer {
+    position: relative;
+    min-height: 0;
+    background: var(--bg-sunken);
+    overflow: hidden;
+  }
+  #viewer .cesium-widget, #viewer .cesium-widget canvas { width: 100%; height: 100%; }
+  /* Cesium ships a dark chrome; only the attribution credit stays, as OSM requires. */
+  #viewer .cesium-viewer-toolbar,
+  #viewer .cesium-viewer-animationContainer,
+  #viewer .cesium-viewer-timelineContainer { display: none !important; }
+  #viewer .cesium-widget-credits {
+    font-size: 10px !important;
+    color: var(--text-faint) !important;
+    background: color-mix(in srgb, var(--bg) 72%, transparent);
+    backdrop-filter: blur(8px);
+    padding: 2px 7px !important;
+    border-radius: 6px 0 0 0;
+  }
+  #viewer .cesium-widget-credits a { color: var(--text-dim) !important; }
+
+  /* Floating glass chips over the map, the way a modern map app labels itself. */
+  .overlay {
+    position: absolute;
+    z-index: 2;
+    background: color-mix(in srgb, var(--surface) 86%, transparent);
+    backdrop-filter: saturate(1.8) blur(20px);
+    border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-md);
+    padding: .55rem .8rem;
+    font-size: .8rem;
+    max-width: min(30rem, calc(100% - 1.6rem));
+  }
+  #viewerNote { left: .9rem; top: .9rem; color: var(--text-dim); }
+  #pick { right: .9rem; top: .9rem; }
+  #pick[hidden] { display: none; }
+  #pick .name { font-weight: 600; font-size: .82rem; margin-bottom: .15rem; }
+
+  /* ---------- chat ---------- */
+  #chat { display: flex; flex-direction: column; min-height: 0; background: var(--bg); border-top: 1px solid var(--line); }
+  .chat-bar {
+    display: flex; align-items: center; gap: .5rem;
+    padding: .5rem .9rem; border-bottom: 1px solid var(--line);
+  }
+  .chat-bar h2 {
+    margin: 0; font-size: .72rem; font-weight: 600; text-transform: uppercase;
+    letter-spacing: .06em; color: var(--text-faint);
+  }
+  .chat-bar .spacer { flex: 1; }
+  #clearChat { padding: .3rem .6rem; font-size: .78rem; color: var(--text-dim); }
+  #log {
+    flex: 1; overflow-y: auto; padding: 1.1rem;
+    display: flex; flex-direction: column; gap: .7rem; scroll-behavior: smooth;
+  }
+  #log:empty::after {
+    content: attr(data-empty);
+    color: var(--text-faint); font-size: .85rem; margin: auto; text-align: center;
+    max-width: 24rem;
+  }
+  .msg {
+    max-width: 44rem; padding: .65rem .85rem; border-radius: var(--radius);
+    border: 1px solid var(--line); background: var(--surface);
+    white-space: pre-wrap; line-height: 1.55; box-shadow: var(--shadow-sm);
+    animation: rise .18s ease both;
+  }
+  .msg.user {
+    align-self: flex-end; background: var(--accent); border-color: var(--accent);
+    color: var(--accent-text);
+  }
+  .msg.user .who { color: color-mix(in srgb, var(--accent-text) 75%, transparent); }
+  .msg .who {
+    font-size: .66rem; font-weight: 600; text-transform: uppercase;
+    letter-spacing: .06em; color: var(--text-faint); margin-bottom: .3rem;
+  }
+  .tool {
+    font-size: .8rem; border: 1px solid var(--line); border-left: 3px solid var(--accent);
+    background: var(--bg-sunken); padding: .5rem .7rem; border-radius: var(--radius-sm);
+    max-width: 44rem; animation: rise .18s ease both;
+  }
+  .tool pre {
+    margin: .35rem 0 0; white-space: pre-wrap; word-break: break-word;
+    color: var(--text-dim); max-height: 12rem; overflow: auto; font-size: .74rem;
+  }
+  .tool.err { border-left-color: var(--err); background: var(--err-soft); }
+  @keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+  .hint { display: flex; gap: .4rem; flex-wrap: wrap; padding: 0 .9rem .6rem; }
+  .hint button {
+    padding: .3rem .6rem; font-size: .76rem; border-radius: 999px;
+    color: var(--text-dim); background: var(--bg-sunken);
+  }
+  footer { display: flex; gap: .6rem; align-items: flex-end; padding: .75rem .9rem; border-top: 1px solid var(--line); }
+  #input { flex: 1; resize: vertical; min-height: 2.7rem; max-height: 9rem; border-radius: var(--radius); }
+  #send { padding: .6rem 1.15rem; border-radius: var(--radius); }
+
+  /* ---------- side panel ---------- */
+  aside {
+    border-left: 1px solid var(--line);
+    background: var(--bg);
+    overflow-y: auto;
+    padding: 1.1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.4rem;
+  }
+  aside section { display: flex; flex-direction: column; gap: .5rem; }
+  aside h2 {
+    font-size: .7rem; font-weight: 600; text-transform: uppercase;
+    letter-spacing: .06em; color: var(--text-faint); margin: 0;
+  }
   #importSection[hidden], #exportSection[hidden] { display: none; }
-  /* The gate covers everything until /auth/me succeeds, so no dataset name or
-     provider status is ever painted for someone who is not signed in. */
-  #gate { position: fixed; inset: 0; z-index: 10; background: var(--bg); display: flex; align-items: center; justify-content: center; }
+  .detail { color: var(--text-dim); font-size: .8rem; }
+  .card {
+    border: 1px solid var(--line); border-radius: var(--radius);
+    background: var(--surface); padding: .7rem .8rem; box-shadow: var(--shadow-sm);
+  }
+  #datasetInfo { display: flex; flex-direction: column; gap: .15rem; font-size: .78rem; }
+  #datasetInfo code { font-size: .72rem; color: var(--text-faint); word-break: break-all; }
+  .status { display: flex; gap: .55rem; align-items: flex-start; }
+  .status + .status { margin-top: .6rem; }
+  .dot { width: .5rem; height: .5rem; border-radius: 50%; flex: none; margin-top: .42rem; }
+  .dot.on { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent); }
+  .dot.off { background: var(--err); box-shadow: 0 0 0 3px color-mix(in srgb, var(--err) 18%, transparent); }
+  .status strong { font-size: .82rem; font-weight: 600; }
+  #importForm { display: flex; flex-direction: column; gap: .45rem; }
+  #importForm input { font-size: .8rem; }
+  input[type=file] { padding: .35rem; color: var(--text-dim); font-size: .76rem; }
+  input[type=file]::file-selector-button {
+    font: inherit; margin-right: .5rem; padding: .25rem .55rem; cursor: pointer;
+    border: 1px solid var(--line); border-radius: 6px; background: var(--bg-sunken); color: var(--text);
+  }
+  #exportButtons { display: flex; gap: .4rem; }
+  #exportButtons button { flex: 1; font-size: .78rem; padding: .45rem .3rem; }
+
+  /* ---------- sign in ---------- */
+  #gate {
+    position: fixed; inset: 0; z-index: 50; background: var(--bg-sunken);
+    display: flex; align-items: center; justify-content: center; padding: 1.5rem;
+  }
   #gate[hidden] { display: none; }
-  #loginForm { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1.5rem; width: min(22rem, 92vw); display: flex; flex-direction: column; gap: .4rem; }
-  #loginForm h2 { margin: 0 0 .25rem; font-size: 1.05rem; }
-  #gateNote { margin: 0 0 .5rem; color: var(--muted); font-size: .8rem; }
-  #loginForm input { font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: .45rem .55rem; }
-  #loginSubmit { margin-top: .6rem; background: var(--accent); border-color: var(--accent); color: #06121f; font-weight: 600; }
-  #loginError { color: var(--err); font-size: .8rem; margin: .4rem 0 0; }
-  #account { display: flex; gap: .4rem; align-items: center; }
-  #who { font-size: .78rem; color: var(--muted); }
-  #logout { padding: .25rem .5rem; font-size: .75rem; }
+  #loginForm {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--radius-lg); padding: 2rem; width: min(23rem, 100%);
+    display: flex; flex-direction: column; box-shadow: var(--shadow-lg);
+    animation: rise .25s ease both;
+  }
+  #loginForm .mark { font-size: 2rem; line-height: 1; margin-bottom: .6rem; }
+  #loginForm h2 { margin: 0; font-size: 1.4rem; font-weight: 600; letter-spacing: -0.03em; }
+  #gateNote { margin: .3rem 0 1.4rem; color: var(--text-dim); font-size: .85rem; }
+  #loginForm label { margin-top: .7rem; }
+  #loginForm input { width: 100%; padding: .55rem .7rem; border-radius: var(--radius-sm); }
+  #loginSubmit { margin-top: 1.3rem; padding: .6rem; border-radius: var(--radius-sm); }
+  #loginError {
+    color: var(--err); font-size: .82rem; margin: .8rem 0 0; padding: .5rem .65rem;
+    background: var(--err-soft); border-radius: var(--radius-sm);
+  }
+  #loginError[hidden] { display: none; }
+
+  /* ---------- narrow screens ---------- */
+  @media (max-width: 950px) {
+    main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+    aside { border-left: none; border-top: 1px solid var(--line); max-height: 22rem; }
+    #left { grid-template-rows: minmax(12rem, 1fr) minmax(0, 1.1fr); }
+  }
 </style>
 </head>
 <body>
 <div id="gate" hidden>
   <form id="loginForm">
-    <h2>🦉 OwlCity</h2>
+    <div class="mark">🦉</div>
+    <h2>OwlCity</h2>
     <p id="gateNote">Masuk untuk melanjutkan.</p>
     <label for="loginEmail">Surel</label>
     <input id="loginEmail" type="email" autocomplete="username" required>
     <label for="loginPassword">Kata sandi</label>
     <input id="loginPassword" type="password" autocomplete="current-password" required>
-    <button id="loginSubmit" type="submit">Masuk</button>
+    <button id="loginSubmit" class="primary" type="submit">Masuk</button>
     <p id="loginError" role="alert" hidden></p>
   </form>
 </div>
+
 <header>
-  <h1>🦉 OwlCity Copilot</h1>
+  <div class="brand"><span class="mark">🦉</span><h1>OwlCity</h1></div>
   <div>
-    <label data-i18n="providerLabel">Provider LLM</label>
+    <label data-i18n="providerLabel" for="provider">Provider LLM</label>
     <select id="provider"></select>
   </div>
   <div>
-    <label data-i18n="datasetLabel">Dataset</label>
+    <label data-i18n="datasetLabel" for="dataset">Dataset</label>
     <select id="dataset"></select>
   </div>
   <div class="spacer"></div>
   <div>
-    <label data-i18n="localeLabel">Bahasa antarmuka</label>
-    <select id="locale"><option value="id">Bahasa Indonesia</option><option value="en">English</option></select>
+    <label data-i18n="localeLabel" for="locale">Bahasa antarmuka</label>
+    <select id="locale">
+      <option value="id">Bahasa Indonesia</option>
+      <option value="en">English</option>
+    </select>
   </div>
   <div>
     <label data-i18n="accountLabel">Akun</label>
-    <div id="account"><span id="who"></span> <button id="logout" type="button">Keluar</button></div>
+    <div id="account">
+      <span id="who"></span>
+      <button id="logout" type="button" data-i18n="logout">Keluar</button>
+    </div>
   </div>
 </header>
+
 <main>
   <div id="left">
     <div id="viewer">
-      <div id="viewerNote"></div>
-      <div id="pick" hidden></div>
+      <div id="viewerNote" class="overlay"></div>
+      <div id="pick" class="overlay" hidden></div>
     </div>
-    <div id="log"></div>
+    <div id="chat">
+      <div class="chat-bar">
+        <h2 data-i18n="chatTitle">Percakapan</h2>
+        <div class="spacer"></div>
+        <button id="clearChat" type="button" data-i18n="clearChat">Bersihkan</button>
+      </div>
+      <div id="log"></div>
+      <div class="hint" id="examples"></div>
+      <footer>
+        <textarea id="input" rows="1" data-i18n-placeholder="placeholder"></textarea>
+        <button id="send" class="primary" data-i18n="send">Kirim</button>
+      </footer>
+    </div>
   </div>
+
   <aside id="side">
-    <h2 data-i18n="providerStatus">Status provider</h2>
-    <div id="providerStatus"></div>
-    <h2 data-i18n="datasetInfo" style="margin-top:1.2rem">Info dataset</h2>
-    <div id="datasetInfo" class="detail"></div>
+    <section>
+      <h2 data-i18n="providerStatus">Status provider</h2>
+      <div id="providerStatus" class="card"></div>
+    </section>
+    <section>
+      <h2 data-i18n="datasetInfo">Info dataset</h2>
+      <div id="datasetInfo" class="card detail"></div>
+    </section>
     <section id="importSection">
-      <h2 data-i18n="importTitle" style="margin-top:1.2rem">Impor dataset</h2>
+      <h2 data-i18n="importTitle">Impor dataset</h2>
       <div id="importForm">
         <input id="importFile" type="file" accept=".gml">
         <input id="importName" type="text" data-i18n-placeholder="importNamePlaceholder">
@@ -121,7 +400,7 @@
       <div class="detail" id="importStatus"></div>
     </section>
     <section id="exportSection">
-      <h2 data-i18n="exportTitle" style="margin-top:1.2rem">Ekspor</h2>
+      <h2 data-i18n="exportTitle">Ekspor</h2>
       <div class="detail" id="exportNote"></div>
       <div id="exportButtons">
         <button id="exportGeojson">GeoJSON</button>
@@ -129,22 +408,27 @@
         <button id="exportCitygml">CityGML</button>
       </div>
     </section>
-    <h2 data-i18n="promptNote" style="margin-top:1.2rem">Catatan</h2>
-    <div class="detail" data-i18n="promptNoteBody"></div>
+    <section>
+      <h2 data-i18n="promptNote">Catatan</h2>
+      <div class="detail" data-i18n="promptNoteBody"></div>
+    </section>
   </aside>
 </main>
-<div class="hint" id="examples"></div>
-<footer>
-  <textarea id="input" rows="1" data-i18n-placeholder="placeholder"></textarea>
-  <button id="send" class="primary" data-i18n="send">Kirim</button>
-</footer>
+
+<!-- Cesium is vendored, so the app needs no CDN. Only the OSM basemap tiles
+     come from the network, and the app still runs (unlit globe) without them. -->
+<script>window.CESIUM_BASE_URL = "./vendor/cesium/";</script>
+<script src="./vendor/cesium/Cesium.js"></script>
 <script type="module">
 import { createViewer } from "./viewer.js";
 
 const TEXT = {
   id: {
     providerLabel: "Provider LLM", datasetLabel: "Dataset", localeLabel: "Bahasa antarmuka",
-    accountLabel: "Akun",
+    accountLabel: "Akun", logout: "Keluar",
+    chatTitle: "Percakapan", clearChat: "Bersihkan",
+    chatEmpty: "Tanyakan apa saja tentang dataset ini. Setiap angka diambil dari tool read-only di atas basis data, bukan dikarang model.",
+    chatCleared: "Percakapan dibersihkan.",
     providerStatus: "Status provider", datasetInfo: "Info dataset", promptNote: "Catatan",
     promptNoteBody: "Prompt sistem Copilot selalu Bahasa Indonesia, tidak terpengaruh bahasa antarmuka. Semua angka berasal dari tool read-only di atas basis data.",
     send: "Kirim", placeholder: "Tanya tentang dataset CityGML…",
@@ -152,18 +436,20 @@ const TEXT = {
     thinking: "Menyusun jawaban…", noProvider: "Provider tidak tersedia", noAnswer: "Model tidak mengembalikan jawaban akhir.",
     repairing: "Model menjelaskan tool alih-alih memanggilnya. Meminta ulang agar tool benar-benar dijalankan.",
     viewerEmpty: "Dataset ini belum punya footprint dan tinggi turunan, jadi belum bisa ditampilkan 3D.",
-    viewerLoaded: (n) => `${n} bangunan diekstrusi dari footprint CityGML. Drag = orbit, scroll = zoom, klik = pilih.`,
-    viewerTiled: (n) => `${n} bangunan dari permukaan CityGML asli lewat 3D Tiles. Drag = orbit, scroll = zoom, klik = pilih.`,
+    viewerLoaded: (n) => `${n} bangunan diekstrusi dari footprint CityGML di atas peta OpenStreetMap. Drag = geser, scroll = zoom, klik = pilih.`,
+    viewerTiled: (n) => `${n} bangunan dari permukaan CityGML asli lewat 3D Tiles, di atas peta OpenStreetMap. Drag = geser, scroll = zoom, klik = pilih.`,
+    // A dataset can have real geometry and no derived building heights at all
+    // (DTETI is 1722 GenericOccupiedSpace, 0 Building). Saying "0 bangunan"
+    // next to visible buildings reads like a bug.
+    viewerTiledNoHeights: "Permukaan CityGML asli lewat 3D Tiles, di atas peta OpenStreetMap. Dataset ini belum punya tinggi bangunan turunan. Drag = geser, scroll = zoom, klik = pilih.",
     viewerHighlight: (n) => `${n} bangunan disorot dari hasil tool.`,
-    picked: "Terpilih",
-    height: "Tinggi",
+    viewerFailed: "Gagal memuat geometri dataset ini.",
+    picked: "Terpilih", height: "Tinggi", unknown: "tidak diketahui",
     exportTitle: "Ekspor",
     exportAll: "Belum ada seleksi. Ekspor akan berisi seluruh dataset.",
     exportSome: (n) => `${n} bangunan terpilih akan diekspor.`,
     exportFailed: "Ekspor gagal",
-    importTitle: "Impor dataset",
-    importStart: "Impor",
-    importNamePlaceholder: "Nama dataset",
+    importTitle: "Impor dataset", importStart: "Impor", importNamePlaceholder: "Nama dataset",
     importNeedsFile: "Pilih berkas .gml dan isi nama dataset lebih dulu.",
     importRunning: (phase, message) => `${phase}: ${message}`,
     importDone: "Impor selesai. Dataset baru sudah dipilih.",
@@ -172,7 +458,10 @@ const TEXT = {
   },
   en: {
     providerLabel: "LLM provider", datasetLabel: "Dataset", localeLabel: "Interface language",
-    accountLabel: "Account",
+    accountLabel: "Account", logout: "Sign out",
+    chatTitle: "Conversation", clearChat: "Clear",
+    chatEmpty: "Ask anything about this dataset. Every number comes from a read-only tool over the database, never invented by the model.",
+    chatCleared: "Conversation cleared.",
     providerStatus: "Provider status", datasetInfo: "Dataset info", promptNote: "Note",
     promptNoteBody: "The Copilot system prompt is always Bahasa Indonesia regardless of interface language. Every number comes from read-only tools over the database.",
     send: "Send", placeholder: "Ask about the CityGML dataset…",
@@ -180,18 +469,17 @@ const TEXT = {
     thinking: "Composing answer…", noProvider: "Provider unavailable", noAnswer: "The model returned no final answer.",
     repairing: "The model described the tool instead of calling it. Asking again so the tool actually runs.",
     viewerEmpty: "This dataset has no derived footprints or heights yet, so there is nothing to show in 3D.",
-    viewerLoaded: (n) => `${n} buildings extruded from CityGML footprints. Drag to orbit, scroll to zoom, click to select.`,
-    viewerTiled: (n) => `${n} buildings from the original CityGML surfaces via 3D Tiles. Drag to orbit, scroll to zoom, click to select.`,
+    viewerLoaded: (n) => `${n} buildings extruded from CityGML footprints over OpenStreetMap. Drag to pan, scroll to zoom, click to select.`,
+    viewerTiled: (n) => `${n} buildings from the original CityGML surfaces via 3D Tiles, over OpenStreetMap. Drag to pan, scroll to zoom, click to select.`,
+    viewerTiledNoHeights: "Original CityGML surfaces via 3D Tiles, over OpenStreetMap. This dataset has no derived building heights yet. Drag to pan, scroll to zoom, click to select.",
     viewerHighlight: (n) => `${n} buildings highlighted from the tool result.`,
-    picked: "Selected",
-    height: "Height",
+    viewerFailed: "Could not load the geometry for this dataset.",
+    picked: "Selected", height: "Height", unknown: "unknown",
     exportTitle: "Export",
     exportAll: "Nothing selected yet. The export will contain the whole dataset.",
     exportSome: (n) => `${n} selected buildings will be exported.`,
     exportFailed: "Export failed",
-    importTitle: "Import dataset",
-    importStart: "Import",
-    importNamePlaceholder: "Dataset name",
+    importTitle: "Import dataset", importStart: "Import", importNamePlaceholder: "Dataset name",
     importNeedsFile: "Pick a .gml file and give the dataset a name first.",
     importRunning: (phase, message) => `${phase}: ${message}`,
     importDone: "Import finished. The new dataset is now selected.",
@@ -199,6 +487,7 @@ const TEXT = {
     examples: ["Summarise the active dataset", "How many objects and which LODs?", "Select buildings taller than 50 metres", "Select buildings between 10 and 20 metres"],
   },
 };
+
 let locale = "id";
 const history = [];
 const el = (id) => document.getElementById(id);
@@ -293,6 +582,7 @@ function applyLocale() {
   for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = t(node.dataset.i18n);
   if (viewerNoteKey) setViewerNote(viewerNoteKey, viewerNoteArg);
   setSelection(selection);
+  el("log").dataset.empty = t("chatEmpty");
   for (const node of document.querySelectorAll("[data-i18n-placeholder]")) node.placeholder = t(node.dataset.i18nPlaceholder);
   el("examples").replaceChildren(...t("examples").map((example) => {
     const button = document.createElement("button");
@@ -329,6 +619,21 @@ function note(title, payload, isError) {
   el("log").scrollTop = el("log").scrollHeight;
 }
 
+/* Clear the transcript, the model's memory of it, and anything the last answer
+   put on the map. Leaving the highlight behind would show a selection that no
+   visible message explains. */
+function clearChat() {
+  history.length = 0;
+  el("log").replaceChildren();
+  setSelection([]);
+  if (viewer) {
+    viewer.highlight([]);
+    setViewerNote(viewerNoteKey === "viewerHighlight" ? null : viewerNoteKey, viewerNoteArg);
+  }
+  el("pick").hidden = true;
+  el("input").focus();
+}
+
 async function loadProviders() {
   const data = await (await fetch("/api/v1/copilot/providers")).json();
   el("providerStatus").replaceChildren(...data.providers.map((provider) => {
@@ -337,7 +642,12 @@ async function loadProviders() {
     const dot = document.createElement("span");
     dot.className = `dot ${provider.available ? "on" : "off"}`;
     const text = document.createElement("div");
-    text.innerHTML = `<strong>${provider.provider}</strong><div class="detail">${provider.detail}</div>`;
+    const name = document.createElement("strong");
+    name.textContent = provider.provider;
+    const detail = document.createElement("div");
+    detail.className = "detail";
+    detail.textContent = provider.detail;
+    text.append(name, detail);
     row.append(dot, text);
     return row;
   }));
@@ -363,57 +673,87 @@ async function loadDatasets() {
     option.textContent = dataset.displayName;
     return option;
   }));
-  showDataset();
+  await showDataset();
 }
 
 async function showDataset() {
   const datasetId = el("dataset").value;
   if (!datasetId) return;
   const data = await (await fetch(`/api/v1/datasets/${datasetId}/summary`)).json();
-  el("datasetInfo").innerHTML = `
-    <div><code>${data.datasetId}</code></div>
-    <div>${data.sourceFilename} · CityGML ${data.sourceVersion}</div>
-    <div>CRS: ${data.sourceCrs} → ${data.storageCrs}</div>
-    <div>${data.objectCount} objek · ${data.buildingCount} Building</div>
-    <div>LOD: ${JSON.stringify(data.lodCounts)}</div>
-    <div>Kelas: ${JSON.stringify(data.classCounts)}</div>`;
+  const rows = [
+    data.datasetId,
+    `${data.sourceFilename} · CityGML ${data.sourceVersion}`,
+    `CRS: ${data.sourceCrs} → ${data.storageCrs}`,
+    `${data.objectCount} objek · ${data.buildingCount} Building`,
+    `LOD: ${JSON.stringify(data.lodCounts)}`,
+    `Kelas: ${JSON.stringify(data.classCounts)}`,
+  ];
+  el("datasetInfo").replaceChildren(...rows.map((line, index) => {
+    const row = document.createElement("div");
+    if (index === 0) {
+      const id = document.createElement("code");
+      id.textContent = line;
+      row.append(id);
+    } else {
+      row.textContent = line;
+    }
+    return row;
+  }));
   await showBuildings(datasetId);
 }
 
 async function showBuildings(datasetId) {
-  if (!viewer) viewer = createViewer(el("viewer"), showPick);
+  if (!viewer) {
+    viewer = createViewer(el("viewer"), showPick);
+    viewer.setTheme(darkMode.matches);
+  }
   el("pick").hidden = true;
   // Real CityGML surfaces when the dataset has a 3D Tiles cache; extruded
   // footprints when it does not.
   const tilesUrl = `/api/v1/datasets/${datasetId}/tiles`;
-  const manifest = await fetch(`${tilesUrl}/tiles.json`);
-  const data = await (await fetch(`/api/v1/datasets/${datasetId}/buildings`)).json();
-  if (manifest.ok) {
-    // Tiles hold the geometry; the derived heights still come from the database.
-    const heights = new Map(
-      data.buildings.map((b) => [b.buildingId.replace(/^logical:/, ""), b.heightM]),
-    );
-    setViewerNote(
-      "viewerTiled",
-      await viewer.loadTiles(tilesUrl, await manifest.json(), heights),
-    );
-    return;
-  }
-  if (!data.buildings.length) {
+  try {
+    const manifest = await fetch(`${tilesUrl}/tiles.json`);
+    const data = await (await fetch(`/api/v1/datasets/${datasetId}/buildings`)).json();
+    if (manifest.ok) {
+      // Tiles hold the geometry; the derived heights still come from the database.
+      const heights = new Map(
+        data.buildings.map((b) => [b.buildingId.replace(/^logical:/, ""), b.heightM]),
+      );
+      const shown = await viewer.loadTiles(tilesUrl, await manifest.json(), heights);
+      setViewerNote(shown ? "viewerTiled" : "viewerTiledNoHeights", shown);
+      return;
+    }
+    if (!data.buildings.length || !data.originWgs84) {
+      viewer.clear();
+      setViewerNote("viewerEmpty");
+      return;
+    }
+    setViewerNote("viewerLoaded", viewer.load(data));
+  } catch (error) {
     viewer.clear();
-    viewer.render();
-    setViewerNote("viewerEmpty");
-    return;
+    setViewerNote("viewerFailed");
+    note(`${t("viewerFailed")} ${error}`, undefined, true);
   }
-  setViewerNote("viewerLoaded", viewer.load(data));
 }
 
 function showPick(building) {
   const panel = el("pick");
   panel.hidden = !building;
   if (!building) return;
-  panel.innerHTML = `<strong>${t("picked")}</strong><div class="detail"><code>${building.buildingId}</code></div>`
-    + `<div class="detail">${t("height")}: ${building.heightM} m</div>`;
+  const name = document.createElement("div");
+  name.className = "name";
+  name.textContent = t("picked");
+  const id = document.createElement("div");
+  id.className = "detail";
+  const code = document.createElement("code");
+  code.textContent = building.buildingId;
+  id.append(code);
+  const height = document.createElement("div");
+  height.className = "detail";
+  height.textContent = `${t("height")}: ${
+    building.heightM == null ? t("unknown") : `${building.heightM} m`
+  }`;
+  panel.replaceChildren(name, id, height);
 }
 
 async function send() {
@@ -487,12 +827,17 @@ el("send").onclick = send;
 el("input").onkeydown = (event) => {
   if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); send(); }
 };
+el("clearChat").onclick = clearChat;
 el("dataset").onchange = () => { setSelection([]); showDataset(); };
 el("importStart").onclick = startImport;
 el("exportGeojson").onclick = () => download("geojson");
 el("exportCityjson").onclick = () => download("cityjson");
 el("exportCitygml").onclick = () => download("citygml");
 el("locale").onchange = (event) => { locale = event.target.value; applyLocale(); };
+
+// The buildings have to stay readable against both a light and a dark basemap.
+const darkMode = window.matchMedia("(prefers-color-scheme: dark)");
+darkMode.addEventListener("change", (event) => viewer?.setTheme(event.matches));
 
 // --- sign in -----------------------------------------------------------------
 // Everything above this point assumes a session exists. Nothing runs until
@@ -520,8 +865,8 @@ async function boot() {
     if (node) node.hidden = !mayWrite;
   }
   applyLocale();
-  loadProviders();
-  loadDatasets();
+  await loadProviders();
+  await loadDatasets();
 }
 
 el("loginForm").onsubmit = async (event) => {
@@ -555,6 +900,7 @@ el("logout").onclick = async () => {
   location.reload();
 };
 
+applyLocale();
 boot();
 </script>
 </body>
