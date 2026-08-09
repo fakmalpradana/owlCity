@@ -96,20 +96,34 @@ class Settings(BaseSettings):
 
     @field_validator("allowed_origins")
     @classmethod
-    def allowed_origins_are_local(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+    def allowed_origins_are_explicit(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        """Named origins only, and plain HTTP only on the loopback interface.
+
+        A deployed instance has a real domain, so this cannot be localhost-only.
+        What it still refuses is the part that actually matters: a wildcard, and
+        an unencrypted origin anywhere a network can see it.
+        """
         if not value:
             raise ValueError("ALLOWED_ORIGINS must not be empty")
         for origin in value:
             parsed = urlsplit(origin)
+            local = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
             if (
                 origin == "*"
                 or parsed.scheme not in {"http", "https"}
-                or parsed.hostname not in {"localhost", "127.0.0.1"}
+                or not parsed.hostname
                 or parsed.path not in {"", "/"}
                 or parsed.query
                 or parsed.fragment
             ):
-                raise ValueError("ALLOWED_ORIGINS must contain only local HTTP origins")
+                raise ValueError(
+                    "ALLOWED_ORIGINS must contain explicit scheme://host[:port] origins"
+                )
+            if parsed.scheme == "http" and not local:
+                raise ValueError(
+                    f"ALLOWED_ORIGINS entry '{origin}' must use https: "
+                    "plain HTTP is only allowed on localhost"
+                )
         return value
 
     @field_validator("ollama_base_url")

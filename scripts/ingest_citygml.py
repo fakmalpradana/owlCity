@@ -39,7 +39,11 @@ REPROJECT_SCRIPT = ROOT / "scripts" / "reproject_citygml.py"
 
 def source_crs_of(path: Path) -> str:
     """Read srsName from the document envelope and normalise it to EPSG:<code>."""
-    for _, element in etree.iterparse(str(path), events=("start",), tag=f"{{{GML}}}Envelope"):
+    # Same reason as reproject_citygml.SAFE_PARSER: this file is an upload.
+    for _, element in etree.iterparse(
+        str(path), events=("start",), tag=f"{{{GML}}}Envelope",
+        resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False,
+    ):
         srs = element.get("srsName") or ""
         element.clear()
         code = srs.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]

@@ -28,6 +28,10 @@ SRS_ATTRIBUTE = "srsName"
 # Both spellings in the wild: "EPSG:32749" and the OGC URI
 # "http://www.opengis.net/def/crs/EPSG/0/32749", where 0 is the registry version.
 EPSG_IN_SRS = re.compile(r"EPSG[:/](?:[\d.]+/)?(\d+)\s*$", re.IGNORECASE)
+# CityGML has no legitimate use for entities, DTDs, or network access.
+SAFE_PARSER = etree.XMLParser(
+    resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False
+)
 
 
 def epsg_of(srs_name: str | None) -> str | None:
@@ -60,7 +64,10 @@ def main() -> int:
                         help="Override the source CRS instead of reading srsName")
     arguments = parser.parse_args()
 
-    tree = etree.parse(str(arguments.file))
+    # The file can be an upload from a stranger. lxml resolves entities by
+    # default, which turns a .gml into an XXE file-read or a billion-laughs
+    # memory bomb.
+    tree = etree.parse(str(arguments.file), SAFE_PARSER)
     root = tree.getroot()
 
     source = arguments.source

@@ -234,6 +234,10 @@ def test_requirements_lock_is_fully_pinned_hashed_and_includes_yaml() -> None:
         "alembic==1.16.4",
         "fastapi==0.116.1",
         "httpx==0.28.1",
+        # scripts/ import these; without them the CLI scripts cannot run in the
+        # api/worker images at all.
+        "lxml==6.0.2",
+        "pyproj==3.7.2",
         "psycopg[binary]==3.2.9",
         "pydantic-settings==2.10.1",
         "PyYAML==6.0.2",

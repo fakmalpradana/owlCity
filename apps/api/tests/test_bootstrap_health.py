@@ -144,7 +144,10 @@ def test_settings_require_explicit_runtime_values(monkeypatch: pytest.MonkeyPatc
         {"redis_url": "https://redis.example"},
         {"ollama_base_url": "redis://ollama.example"},
         {"allowed_origins": ("*",)},
-        {"allowed_origins": ("https://example.com",)},
+        # Unencrypted origin on a real host: the deployment case this protects.
+        {"allowed_origins": ("http://owlcity.example",)},
+        {"allowed_origins": ("https://example.com/app",)},
+        {"allowed_origins": ("not-a-url",)},
         {"worker_heartbeat_ttl_s": 29},
         {"worker_heartbeat_ttl_s": 31},
     ),
@@ -152,6 +155,17 @@ def test_settings_require_explicit_runtime_values(monkeypatch: pytest.MonkeyPatc
 def test_settings_reject_unsafe_values(tmp_path: Path, overrides: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         make_settings(tmp_path, **overrides)
+
+
+def test_a_deployed_https_origin_is_accepted(tmp_path: Path) -> None:
+    """The old validator was localhost-only, so the app could not start deployed."""
+    settings = make_settings(
+        tmp_path, allowed_origins=("https://owlcity.example", "http://127.0.0.1:8000")
+    )
+    assert settings.allowed_origins == (
+        "https://owlcity.example",
+        "http://127.0.0.1:8000",
+    )
 
 
 def test_migration_url_must_be_explicit_and_distinct(tmp_path: Path) -> None:

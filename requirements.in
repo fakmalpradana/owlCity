@@ -1,6 +1,11 @@
 alembic==1.16.4
 fastapi==0.116.1
 httpx==0.28.1
+# scripts/ingest_citygml.py and scripts/reproject_citygml.py import these. They
+# were missing from the lock, so the CLI scripts only ran on a host that
+# happened to have them installed, never inside the api/worker images.
+lxml==6.0.2
+pyproj==3.7.2
 psycopg[binary]==3.2.9
 pydantic-settings==2.10.1
 PyYAML==6.0.2
