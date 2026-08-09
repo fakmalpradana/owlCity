@@ -22,6 +22,8 @@ import httpx
 
 # Enough for the system prompt, one tool result, and a reasoning model's thinking.
 OLLAMA_CONTEXT_TOKENS = 16384
+# Long enough that a demo survives coffee. "-1" would pin the model forever.
+DEFAULT_KEEP_ALIVE = "30m"
 SYSTEM_PROMPT = (
     "Anda adalah OwlCity Copilot, asisten untuk platform digital twin 3D berbasis "
     "standar CityGML/3DCityDB.\n"
@@ -69,6 +71,7 @@ class CopilotConfig:
     ollama_model: str
     gemini_enabled: bool
     gemini_model: str
+    ollama_keep_alive: str = DEFAULT_KEEP_ALIVE
     gemini_api_key: str = field(default="", repr=False)
 
     @classmethod
@@ -77,6 +80,7 @@ class CopilotConfig:
             llm_default_provider=settings.llm_default_provider,
             ollama_base_url=settings.ollama_base_url,
             ollama_model=settings.ollama_model,
+            ollama_keep_alive=getattr(settings, "ollama_keep_alive", DEFAULT_KEEP_ALIVE),
             gemini_enabled=settings.gemini_enabled,
             gemini_model=settings.gemini_model,
             gemini_api_key=settings.gemini_api_key,
@@ -147,15 +151,25 @@ async def ollama_chat(
     specifications: Sequence[Mapping[str, Any]],
     client: httpx.AsyncClient,
     dataset_id: str | None = None,
+    keep_alive: str = DEFAULT_KEEP_ALIVE,
 ) -> AsyncIterator[dict[str, Any]]:
     payload = {
         "model": model,
         "messages": ollama_messages(history, dataset_id),
         "tools": ollama_tools(specifications),
         "stream": True,
+        # How long Ollama keeps the model — and the KV cache of this prefix —
+        # resident after the answer. This is the single biggest lever on
+        # perceived speed. The system prompt plus six tool schemas is ~2200
+        # tokens, which costs about 11 s to prefill on a cold runner and about
+        # 0.2 s once it is cached. Ollama's own default unloads after 5 minutes,
+        # so on a demo every question asked after a pause paid that 11 s again.
+        "keep_alive": keep_alive,
         # Ollama defaults to a 4096 token context. One tool result plus a
         # reasoning model's thinking exhausts that before the answer is written,
         # and the turn ends with no text at all. Ask for room explicitly.
+        # Changing this value evicts the cache: each distinct num_ctx is a
+        # separate runner, so a "tuning" edit costs a full reload.
         "options": {"temperature": 0, "num_ctx": OLLAMA_CONTEXT_TOKENS},
     }
     calls: list[dict[str, Any]] = []

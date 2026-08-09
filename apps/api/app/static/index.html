@@ -7,55 +7,44 @@
   <title>OwlCity Copilot</title>
   <link rel="stylesheet" href="./vendor/cesium/Widgets/widgets.css" />
   <style>
-    /* Light is the default and dark follows the OS. Every colour is a token, so
-     the two themes are one block of overrides rather than a second stylesheet. */
+    /* Each colour is declared once as light-dark(light, dark), so the two themes
+       are one list of tokens instead of a second stylesheet kept in sync by
+       hand. `color-scheme: light dark` means "follow the OS"; the toggle
+       narrows it to a single value on :root, which is all it takes to switch
+       every token — and it switches the browser's own form controls and
+       scrollbars with them, which a class-based theme does not. */
     :root {
-      --bg: #ffffff;
-      --bg-sunken: #f5f5f7;
-      --surface: #ffffff;
-      --surface-raised: #ffffff;
-      --line: #e3e3e6;
-      --line-strong: #d0d0d4;
-      --text: #1d1d1f;
-      --text-dim: #6e6e73;
-      --text-faint: #8e8e93;
-      --accent: #0071e3;
+      color-scheme: light dark;
+      --bg: light-dark(#ffffff, #000000);
+      --bg-sunken: light-dark(#f5f5f7, #0a0a0c);
+      --surface: light-dark(#ffffff, #141416);
+      --surface-raised: light-dark(#ffffff, #1c1c1f);
+      --line: light-dark(#e3e3e6, #2a2a2e);
+      --line-strong: light-dark(#d0d0d4, #3a3a3f);
+      --text: light-dark(#1d1d1f, #f5f5f7);
+      --text-dim: light-dark(#6e6e73, #a1a1a6);
+      --text-faint: light-dark(#8e8e93, #7c7c82);
+      --accent: light-dark(#0071e3, #2f89f5);
       --accent-text: #ffffff;
-      --accent-soft: #eaf3fe;
-      --ok: #1a8f4c;
-      --warn: #b26a00;
-      --err: #d1332e;
-      --err-soft: #fdeeee;
-      --shadow-sm: 0 1px 2px rgba(0, 0, 0, .05);
-      --shadow-md: 0 4px 16px rgba(0, 0, 0, .08);
-      --shadow-lg: 0 12px 40px rgba(0, 0, 0, .14);
+      --accent-soft: light-dark(#eaf3fe, #12243a);
+      --ok: light-dark(#1a8f4c, #34c77b);
+      --warn: light-dark(#b26a00, #e0a33a);
+      --err: light-dark(#d1332e, #ff6b66);
+      --err-soft: light-dark(#fdeeee, #2a1618);
+      --shadow-sm: 0 1px 2px light-dark(rgba(0, 0, 0, .05), rgba(0, 0, 0, .4));
+      --shadow-md: 0 4px 16px light-dark(rgba(0, 0, 0, .08), rgba(0, 0, 0, .5));
+      --shadow-lg: 0 12px 40px light-dark(rgba(0, 0, 0, .14), rgba(0, 0, 0, .6));
       --radius: 12px;
       --radius-sm: 8px;
       --radius-lg: 18px;
     }
 
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #000000;
-        --bg-sunken: #0a0a0c;
-        --surface: #141416;
-        --surface-raised: #1c1c1f;
-        --line: #2a2a2e;
-        --line-strong: #3a3a3f;
-        --text: #f5f5f7;
-        --text-dim: #a1a1a6;
-        --text-faint: #7c7c82;
-        --accent: #2f89f5;
-        --accent-text: #ffffff;
-        --accent-soft: #12243a;
-        --ok: #34c77b;
-        --warn: #e0a33a;
-        --err: #ff6b66;
-        --err-soft: #2a1618;
-        --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
-        --shadow-md: 0 4px 16px rgba(0, 0, 0, .5);
-        --shadow-lg: 0 12px 40px rgba(0, 0, 0, .6);
-      }
+    :root[data-theme="light"] {
+      color-scheme: light;
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
     }
 
     * {
@@ -209,6 +198,20 @@
     #logout {
       padding: .35rem .65rem;
       font-size: .8rem;
+    }
+
+    #theme {
+      display: flex;
+      align-items: center;
+      gap: .4rem;
+      padding: .45rem .7rem;
+      font-size: .8rem;
+      white-space: nowrap;
+    }
+
+    #themeIcon {
+      font-size: .95rem;
+      line-height: 1;
     }
 
     /* ---------- layout ---------- */
@@ -722,6 +725,12 @@
       </select>
     </div>
     <div>
+      <label data-i18n="themeLabel" for="theme">Tampilan</label>
+      <button id="theme" type="button" aria-live="polite">
+        <span id="themeIcon" aria-hidden="true">🌗</span><span id="themeText">Sistem</span>
+      </button>
+    </div>
+    <div>
       <label data-i18n="accountLabel">Akun</label>
       <div id="account">
         <span id="who"></span>
@@ -796,6 +805,8 @@
       id: {
         providerLabel: "Provider LLM", datasetLabel: "Dataset", localeLabel: "Bahasa antarmuka",
         accountLabel: "Akun", logout: "Keluar",
+        themeLabel: "Tampilan",
+        themeSystem: "Sistem", themeLight: "Terang", themeDark: "Gelap",
         chatTitle: "Percakapan", clearChat: "Bersihkan",
         chatEmpty: "Tanyakan apa saja tentang dataset ini. Setiap angka diambil dari tool read-only di atas basis data, bukan dikarang model.",
         chatCleared: "Percakapan dibersihkan.",
@@ -829,6 +840,8 @@
       en: {
         providerLabel: "LLM provider", datasetLabel: "Dataset", localeLabel: "Interface language",
         accountLabel: "Account", logout: "Sign out",
+        themeLabel: "Appearance",
+        themeSystem: "System", themeLight: "Light", themeDark: "Dark",
         chatTitle: "Conversation", clearChat: "Clear",
         chatEmpty: "Ask anything about this dataset. Every number comes from a read-only tool over the database, never invented by the model.",
         chatCleared: "Conversation cleared.",
@@ -959,6 +972,8 @@
         button.onclick = () => { el("input").value = example; el("input").focus(); };
         return button;
       }));
+      // The button says "Sistem"/"Terang"/"Gelap", so it changes with the language.
+      applyTheme();
     }
 
     function bubble(role, text) {
@@ -1074,7 +1089,7 @@
     async function showBuildings(datasetId) {
       if (!viewer) {
         viewer = createViewer(el("viewer"), showPick);
-        viewer.setTheme(darkMode.matches);
+        viewer.setTheme(isDark());
       }
       el("pick").hidden = true;
       // Real CityGML surfaces when the dataset has a 3D Tiles cache; extruded
@@ -1203,9 +1218,53 @@
     el("exportCitygml").onclick = () => download("citygml");
     el("locale").onchange = (event) => { locale = event.target.value; applyLocale(); };
 
-    // The buildings have to stay readable against both a light and a dark basemap.
+    // --- appearance --------------------------------------------------------------
+    // Three states, not two. "system" is the default and keeps following the OS;
+    // choosing light or dark pins it. Without the third state a visitor whose OS
+    // is dark can never get back to "just do what my machine does".
+
+    const THEMES = ["system", "light", "dark"];
+    const THEME_ICON = { system: "🌗", light: "☀️", dark: "🌙" };
     const darkMode = window.matchMedia("(prefers-color-scheme: dark)");
-    darkMode.addEventListener("change", (event) => viewer?.setTheme(event.matches));
+    let theme = "system";
+
+    /** What the page is actually showing, once "system" is resolved. */
+    const isDark = () => (theme === "system" ? darkMode.matches : theme === "dark");
+
+    function applyTheme() {
+      // Setting color-scheme via this attribute switches every token at once,
+      // and takes the browser's own controls and scrollbars with it.
+      if (theme === "system") document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.dataset.theme = theme;
+      el("themeIcon").textContent = THEME_ICON[theme];
+      el("themeText").textContent = t(
+        { system: "themeSystem", light: "themeLight", dark: "themeDark" }[theme],
+      );
+      // The buildings have to stay readable against both a light and dark basemap.
+      viewer?.setTheme(isDark());
+    }
+
+    el("theme").onclick = () => {
+      theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
+      try {
+        localStorage.setItem("owlcity-theme", theme);
+      } catch {
+        // Private mode or a blocked origin: the choice just will not persist.
+      }
+      applyTheme();
+    };
+
+    // Only matters while following the OS; a pinned theme ignores the change.
+    darkMode.addEventListener("change", () => {
+      if (theme === "system") applyTheme();
+    });
+
+    try {
+      const saved = localStorage.getItem("owlcity-theme");
+      if (THEMES.includes(saved)) theme = saved;
+    } catch {
+      // Same as above; "system" is a fine default.
+    }
 
     // --- sign in -----------------------------------------------------------------
     // Everything above this point assumes a session exists. Nothing runs until

@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     allowed_origins: Annotated[tuple[str, ...], NoDecode]
     ollama_base_url: str
     ollama_model: str
+    # Keeps the model and its prefix KV cache resident between questions.
+    ollama_keep_alive: str = "30m"
     worker_heartbeat_ttl_s: int
     session_secret: str = ""
     log_level: str = "INFO"

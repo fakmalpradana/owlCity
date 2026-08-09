@@ -444,7 +444,8 @@ def provider_stream(
     specifications = tools.specifications()
     if provider == "ollama":
         return llm.ollama_chat(settings.ollama_base_url, settings.ollama_model,
-                               history, specifications, client, dataset_id)
+                               history, specifications, client, dataset_id,
+                               keep_alive=settings.ollama_keep_alive)
     if not settings.gemini_enabled or not settings.gemini_api_key or not settings.gemini_model:
         raise llm.ProviderUnavailable(
             "Gemini belum aktif; isi GEMINI_ENABLED, GEMINI_MODEL, dan GEMINI_API_KEY di .env"

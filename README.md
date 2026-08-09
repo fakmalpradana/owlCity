@@ -353,6 +353,46 @@ salah.
 > blok `thinking` menghabiskannya, dan giliran berakhir tanpa satu karakter pun
 > jawaban. Jangan turunkan nilai ini bila memakai model reasoning.
 
+`qwen3.5:9b` sudah dihapus dari mesin pengembangan; tabel di atas tetap
+dipertahankan sebagai catatan mengapa ia tidak dipakai.
+
+### Kecepatan jawaban
+
+Prompt sistem plus enam skema tool berjumlah ~2200 token dan identik di setiap
+giliran. Ollama menyimpan KV cache untuk awalan itu, jadi biayanya dibayar
+sekali per pemuatan model:
+
+| | prefill |
+|---|---|
+| Permintaan pertama setelah model dimuat | 11,0 dtk (2203 token) |
+| Awalan yang sama berikutnya | 0,2 dtk |
+| Giliran kedua (hasil tool ditambahkan) | 0,3 dtk |
+| Setelah `num_ctx` diubah | 10,9 dtk — cache batal |
+
+Masalahnya, Ollama membongkar model setelah 5 menit menganggur, jadi setiap
+pertanyaan sesudah jeda membayar 11 detik itu lagi. Dua perubahan menutupnya:
+
+- **`OLLAMA_KEEP_ALIVE`** (default `30m`) dikirim di setiap permintaan, sehingga
+  model dan cache-nya tetap tinggal.
+- **`scripts/warm_ollama.py`**, dijalankan oleh `demo_up.sh`, membayar prefill
+  pertama di awal supaya pertanyaan pertama demo tidak yang menanggungnya.
+
+Hasil terukur untuk *"Pilih bangunan dengan tinggi di atas 50 meter"*:
+
+| Jalur | Waktu |
+|---|---|
+| Ollama, cache dingin (angka lama di tabel atas) | 35 dtk |
+| Ollama, setelah warm-up | **7,3 dtk** |
+| Gemini `gemini-flash-latest` | 24–36 dtk |
+
+Gemini justru **lebih lambat** dari Ollama lokal yang sudah hangat: tiap putaran
+tool adalah satu perjalanan jaringan ke Google. Untuk demo di mesin ini, jalur
+lokal yang menang.
+
+> Jangan ubah `num_ctx` untuk "menyetel" kecepatan. Tiap nilai `num_ctx` adalah
+> runner tersendiri dengan cache-nya sendiri, jadi mengubahnya justru membuang
+> cache dan mengembalikan prefill 11 detik.
+
 ## Pengembangan
 
 ```bash

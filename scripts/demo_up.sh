@@ -44,6 +44,11 @@ fi
 curl -sf "${OLLAMA_BASE_URL}/api/tags" | grep -q "${OLLAMA_MODEL}" \
   || echo "WARNING: ${OLLAMA_MODEL} not installed; run: $OLLAMA_BIN pull ${OLLAMA_MODEL}"
 
+# Pay the ~11 s first prefill of the system prompt and tool schemas now, so the
+# first question of the demo does not.
+echo "==> warming ${OLLAMA_MODEL} (first prefill costs ~11s, once)"
+PYTHONPATH=apps/api python3 scripts/warm_ollama.py || true
+
 echo "==> worker"
 # On the host, not in Compose: build_tiles.py runs `docker run pg2b3dm`, and a
 # container that can reach the Docker socket can take over the host.
