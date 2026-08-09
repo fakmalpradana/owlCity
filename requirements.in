@@ -1,5 +1,11 @@
 alembic==1.16.4
 fastapi==0.116.1
+# Migration 0003 imports geoalchemy2 for the footprint column type, so without
+# it `alembic upgrade head` fails and the schema can never be created.
+geoalchemy2==0.18.0
+# The Gemini provider in app/llm.py. Unpinned, selecting Gemini in the UI
+# raises ModuleNotFoundError inside the image.
+google-genai==2.15.0
 httpx==0.28.1
 # scripts/ingest_citygml.py and scripts/reproject_citygml.py import these. They
 # were missing from the lock, so the CLI scripts only ran on a host that

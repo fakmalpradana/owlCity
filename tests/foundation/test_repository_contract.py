@@ -233,6 +233,10 @@ def test_requirements_lock_is_fully_pinned_hashed_and_includes_yaml() -> None:
     assert {
         "alembic==1.16.4",
         "fastapi==0.116.1",
+        # Migration 0003's column type, and the Gemini provider. Both are
+        # imported by code that --no-deps would otherwise leave broken.
+        "geoalchemy2==0.18.0",
+        "google-genai==2.15.0",
         "httpx==0.28.1",
         # scripts/ import these; without them the CLI scripts cannot run in the
         # api/worker images at all.
