@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# compose.yaml no longer supplies fallback passwords, so an unset variable would
+# reach `CREATE ROLE ... PASSWORD ''` and produce a login role anyone can use.
+# Fail during initdb instead, where it is loud and nothing is running yet.
+for variable in OWL_API_DB_PASSWORD OWL_WORKER_DB_PASSWORD \
+                OWL_READER_DB_PASSWORD OWL_TOOL_DB_PASSWORD; do
+  if [ -z "${!variable:-}" ]; then
+    echo "FATAL: $variable is empty; set it in .env before first start" >&2
+    exit 1
+  fi
+done
+
 psql --set ON_ERROR_STOP=1 \
   --set api_password="$OWL_API_DB_PASSWORD" \
   --set worker_password="$OWL_WORKER_DB_PASSWORD" \

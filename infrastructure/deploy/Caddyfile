@@ -1,0 +1,36 @@
+# TLS terminates here; the API listens on loopback only and never sees plain
+# HTTP from outside. Caddy over Nginx purely for the certificate: this file is
+# the entire ACME configuration.
+#
+#   sudo caddy run --config /etc/caddy/Caddyfile
+#
+# Replace owlcity.example with the real hostname before first start — Caddy
+# requests a certificate for whatever name is written here.
+
+owlcity.example {
+	encode zstd gzip
+
+	# The Copilot answers over SSE. A proxy that buffers turns token-by-token
+	# streaming into one silent wait followed by the whole answer, which looks
+	# exactly like a hang. flush_interval -1 disables that buffering.
+	reverse_proxy 127.0.0.1:8000 {
+		flush_interval -1
+		header_up X-Forwarded-Proto {scheme}
+	}
+
+	header {
+		# The app serves its own scripts and the 3D Tiles it built; nothing is
+		# fetched from a CDN, so the policy can be this strict.
+		Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# Uploads are capped at 512 MB in app/importer.py; reject anything larger
+	# here so it never reaches a Python process.
+	request_body {
+		max_size 512MB
+	}
+}

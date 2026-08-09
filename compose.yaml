@@ -5,11 +5,11 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-citydb}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-owlcity-postgres-dev}
-      OWL_API_DB_PASSWORD: ${OWL_API_DB_PASSWORD:-owlcity-api-dev}
-      OWL_WORKER_DB_PASSWORD: ${OWL_WORKER_DB_PASSWORD:-owlcity-worker-dev}
-      OWL_READER_DB_PASSWORD: ${OWL_READER_DB_PASSWORD:-owlcity-reader-dev}
-      OWL_TOOL_DB_PASSWORD: ${OWL_TOOL_DB_PASSWORD:-owlcity-tool-dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      OWL_API_DB_PASSWORD: ${OWL_API_DB_PASSWORD}
+      OWL_WORKER_DB_PASSWORD: ${OWL_WORKER_DB_PASSWORD}
+      OWL_READER_DB_PASSWORD: ${OWL_READER_DB_PASSWORD}
+      OWL_TOOL_DB_PASSWORD: ${OWL_TOOL_DB_PASSWORD}
       # citydb-tool imports coordinates as they are: no reprojection option
       # exists. So the database CRS has to be the data CRS, and it has to be
       # metric for heights and areas to mean anything. Sources in another zone
@@ -37,7 +37,7 @@ services:
       CITYDB_PORT: "5432"
       CITYDB_NAME: ${POSTGRES_DB:-citydb}
       CITYDB_USERNAME: owlcity_tool
-      CITYDB_PASSWORD: ${OWL_TOOL_DB_PASSWORD:-owlcity-tool-dev}
+      CITYDB_PASSWORD: ${OWL_TOOL_DB_PASSWORD}
     volumes:
       - ./data:/data:ro
       - ./storage:/workspace/storage
@@ -65,11 +65,11 @@ services:
       dockerfile: infrastructure/docker/api.Dockerfile
     user: "10001:10001"
     environment:
-      DATABASE_URL: postgresql+psycopg://owlcity_api:${OWL_API_DB_PASSWORD:-owlcity-api-dev}@db:5432/${POSTGRES_DB:-citydb}
-      READER_DATABASE_URL: postgresql+psycopg://owlcity_reader:${OWL_READER_DB_PASSWORD:-owlcity-reader-dev}@db:5432/${POSTGRES_DB:-citydb}
+      DATABASE_URL: postgresql+psycopg://owlcity_api:${OWL_API_DB_PASSWORD}@db:5432/${POSTGRES_DB:-citydb}
+      READER_DATABASE_URL: postgresql+psycopg://owlcity_reader:${OWL_READER_DB_PASSWORD}@db:5432/${POSTGRES_DB:-citydb}
       # The CLI scripts run as owlcity_tool, never as the postgres superuser.
       # MIGRATION_DATABASE_URL stays out of this container entirely.
-      TOOL_DATABASE_URL: postgresql+psycopg://owlcity_tool:${OWL_TOOL_DB_PASSWORD:-owlcity-tool-dev}@db:5432/${POSTGRES_DB:-citydb}
+      TOOL_DATABASE_URL: postgresql+psycopg://owlcity_tool:${OWL_TOOL_DB_PASSWORD}@db:5432/${POSTGRES_DB:-citydb}
       # No default on purpose: a shared fallback secret would let anyone who
       # read this file mint an admin cookie. Empty is safe — the auth routes
       # return 503 until it is set.
@@ -105,8 +105,8 @@ services:
       dockerfile: infrastructure/docker/worker.Dockerfile
     user: "10001:10001"
     environment:
-      DATABASE_URL: postgresql+psycopg://owlcity_worker:${OWL_WORKER_DB_PASSWORD:-owlcity-worker-dev}@db:5432/${POSTGRES_DB:-citydb}
-      CITYDB_TOOL_DATABASE_URL: postgresql+psycopg://owlcity_tool:${OWL_TOOL_DB_PASSWORD:-owlcity-tool-dev}@db:5432/${POSTGRES_DB:-citydb}
+      DATABASE_URL: postgresql+psycopg://owlcity_worker:${OWL_WORKER_DB_PASSWORD}@db:5432/${POSTGRES_DB:-citydb}
+      CITYDB_TOOL_DATABASE_URL: postgresql+psycopg://owlcity_tool:${OWL_TOOL_DB_PASSWORD}@db:5432/${POSTGRES_DB:-citydb}
       REDIS_URL: redis://redis:6379/0
       STORAGE_ROOT: /workspace/storage
       WORKER_CONCURRENCY: "1"

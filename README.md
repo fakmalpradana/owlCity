@@ -379,6 +379,23 @@ docs/                arsitektur, rencana, runbook demo
 tests/               kontrak fondasi
 ```
 
+## Deployment
+
+Berkas di [`infrastructure/deploy/`](infrastructure/deploy) untuk satu VPS:
+
+| Berkas | Kegunaan |
+|---|---|
+| `Caddyfile` | TLS otomatis, proxy ke API di loopback, `flush_interval -1` supaya SSE tidak di-buffer |
+| `owlcity-worker.service` | unit systemd untuk worker. Berjalan di host, bukan di Compose: `build_tiles.py` memanggil `docker run pg2b3dm`, dan kontainer yang punya akses Docker socket setara root di host |
+| `backup.sh` | `pg_dump` harian, verifikasi arsipnya terbaca sebelum merotasi yang lama |
+
+Sandi database tidak lagi punya nilai default di `compose.yaml`. Bila `.env`
+belum diisi, inisialisasi database berhenti dengan pesan yang jelas alih-alih
+membuat peran tanpa sandi.
+
+> Belum diuji di server sungguhan. Berkas-berkas ini lolos pemeriksaan sintaks
+> dan `docker compose config`, tetapi belum pernah dijalankan end-to-end di VPS.
+
 ## Lisensi
 
 [MIT](LICENSE).

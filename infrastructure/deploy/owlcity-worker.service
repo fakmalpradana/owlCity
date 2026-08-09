@@ -1,0 +1,44 @@
+# The worker runs on the host, not in Compose.
+#
+# scripts/build_tiles.py invokes `docker run geodan/pg2b3dm`. Giving a container
+# the Docker socket so it can do that is equivalent to giving it root on the
+# host, so the process that needs Docker stays outside the container boundary
+# and the API — the part facing the internet — gets no Docker access at all.
+#
+#   sudo cp owlcity-worker.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now owlcity-worker
+
+[Unit]
+Description=OwlCity import worker
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=owlcity
+Group=docker
+WorkingDirectory=/opt/owlcity
+EnvironmentFile=/etc/owlcity/worker.env
+Environment=PYTHONPATH=/opt/owlcity/apps/api:/opt/owlcity/apps/worker
+Environment=PYTHONUNBUFFERED=1
+Environment=WORKER_CONCURRENCY=1
+ExecStart=/opt/owlcity/.venv/bin/python -m worker.main
+
+# SIGTERM is what main.py installs a handler for: it stops the claim loop and
+# marks the job it was running as interrupted, so nothing is left at "running".
+KillSignal=SIGTERM
+# A citydb-tool import of a large file takes minutes; do not kill it early.
+TimeoutStopSec=600
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+# Uploads, tiles, and exports live here and the worker writes all three.
+ReadWritePaths=/opt/owlcity/storage
+
+[Install]
+WantedBy=multi-user.target
