@@ -280,7 +280,7 @@ Ini yang **belum** ada, supaya tidak ada yang salah paham:
 
 | Item | Status |
 |---|---|
-| Viewer Next.js | belum; viewer tetap halaman statis, tetapi kini merender mesh 3D Tiles, bukan ekstrusi |
+| Viewer Next.js | dibatalkan; viewer adalah halaman statis di `/ui` dan sudah merender mesh 3D Tiles, jadi build step-nya tidak dibayar oleh apa pun |
 | Streaming tile per geometric error | belum; seluruh tile dimuat sekaligus. Cukup untuk 1–4 tile per dataset, bukan untuk kota penuh |
 | Ekspor CityGML per seleksi | belum; ekspor CityGML selalu satu dataset penuh. Seleksi tersedia di GeoJSON dan CityJSON |
 | Persistensi percakapan ke database | belum; riwayat chat dipegang browser meski tabelnya sudah ada |
@@ -366,4 +366,4 @@ tests/               kontrak fondasi
 
 ## Lisensi
 
-Belum ditentukan.
+[MIT](LICENSE).

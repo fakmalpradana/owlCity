@@ -71,7 +71,7 @@ services:
       STORAGE_ROOT: /workspace/storage
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000}
       WORKER_HEARTBEAT_TTL_S: "30"
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -113,26 +113,6 @@ services:
     command: ["python", "-m", "worker.main"]
     healthcheck:
       test: ["CMD", "python3", "-m", "worker.healthcheck"]
-      interval: 10s
-      timeout: 5s
-      retries: 30
-
-  web:
-    image: owlcity/web:dev
-    build:
-      context: .
-      dockerfile: infrastructure/docker/web.Dockerfile
-    user: "10001:10001"
-    environment:
-      API_BASE_URL: http://api:8000
-    ports:
-      - "127.0.0.1:${WEB_PORT:-3000}:3000"
-    depends_on:
-      api:
-        condition: service_healthy
-    command: ["pnpm", "dev", "--hostname", "0.0.0.0"]
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>{if(!r.ok)process.exit(1)})"]
       interval: 10s
       timeout: 5s
       retries: 30

@@ -19,10 +19,6 @@ PYTHON_IMAGE = (
     "python:3.12.10-slim-bookworm"
     "@sha256:fd95fa221297a88e1cf49c55ec1828edd7c5a428187e67b5d1805692d11588db"
 )
-NODE_IMAGE = (
-    "node:22.14.0-alpine3.21"
-    "@sha256:9bef0ef1e268f60627da9ba7d7605e8831d5b56ad07487d24d1aa386336d1944"
-)
 OPENJDK_PACKAGE = "openjdk-17-jre-headless=17.0.20+8-1~deb12u1"
 REDIS_IMAGE = (
     "redis:7.4.5-alpine"
@@ -96,7 +92,10 @@ def test_compose_has_one_database_authority_and_all_healthchecks() -> None:
     services = compose()["services"]
     # citydb-tool is a one-shot CLI behind the "tools" profile, not a running
     # service, so it has no healthcheck and never starts with the stack.
-    assert set(services) == {"db", "redis", "api", "worker", "web", "citydb-tool"}
+    # No "web": the Next.js front end was never built and the viewer is a static
+    # page served by the API at /ui, so the service had nothing to run.
+    assert set(services) == {"db", "redis", "api", "worker", "citydb-tool"}
+    assert "web" not in services
     assert services["citydb-tool"]["profiles"] == ["tools"]
     assert services["db"]["image"] == f"${{CITYDB_IMAGE:-{NATIVE_IMAGE}}}"
     assert services["db"]["platform"] == f"${{CITYDB_PLATFORM:-{NATIVE_PLATFORM}}}"
@@ -128,12 +127,6 @@ def test_every_compose_healthcheck_uses_the_exact_service_contract() -> None:
         "-m",
         "worker.healthcheck",
     ]
-    assert services["web"]["healthcheck"]["test"] == [
-        "CMD",
-        "node",
-        "-e",
-        "fetch('http://127.0.0.1:3000').then(r=>{if(!r.ok)process.exit(1)})",
-    ]
 
 
 def test_compose_pins_database_redis_ports_mounts_and_srid() -> None:
@@ -154,7 +147,7 @@ def test_compose_pins_database_redis_ports_mounts_and_srid() -> None:
 
 def test_application_services_are_numeric_non_root_and_worker_is_serial() -> None:
     services = compose()["services"]
-    for name in ("api", "worker", "web"):
+    for name in ("api", "worker"):
         assert re.fullmatch(r"[1-9]\d*:[1-9]\d*", services[name]["user"])
     assert services["worker"]["environment"]["WORKER_CONCURRENCY"] == "1"
 
@@ -218,11 +211,16 @@ def test_python_images_have_complete_repo_and_reproducible_dependencies(name: st
     assert "USER 10001:10001" in content
 
 
-def test_web_image_is_pinned_and_numeric_non_root() -> None:
-    content = dockerfile("web")
-    assert f"FROM {NODE_IMAGE}" in content
-    assert "adduser -u 10001" in content
-    assert "USER 10001:10001" in content
+def test_no_web_build_surface_remains() -> None:
+    """The Next.js front end was dropped; nothing may still reference it.
+
+    A Dockerfile or workspace file pointing at an apps/ directory that does not
+    exist makes `make setup` fail, which is exactly how this was found.
+    """
+    assert not Path("infrastructure/docker/web.Dockerfile").exists()
+    assert not Path("pnpm-workspace.yaml").exists()
+    assert not Path("apps/web").exists()
+    assert "pnpm" not in read("Makefile")
 
 
 def test_requirements_lock_is_fully_pinned_hashed_and_includes_yaml() -> None:
@@ -361,7 +359,7 @@ def test_make_exposes_ordered_validated_lifecycle() -> None:
         "./infrastructure/validate-citydb-platform.sh",
         "./infrastructure/verify-images.sh",
         "./infrastructure/build-3dcitydb.sh",
-        "docker compose build api worker web",
+        "docker compose build api worker",
         "docker compose up -d db redis",
         "docker compose up -d --wait --wait-timeout 300 db redis",
         "./infrastructure/run-migrations.sh",
@@ -372,7 +370,7 @@ def test_make_exposes_ordered_validated_lifecycle() -> None:
     full_wait = setup.index(
         "\tdocker compose up -d --wait --wait-timeout 300", full_start
     )
-    ui_url = setup.index("http://localhost:3000")
+    ui_url = setup.index("http://localhost:8000/ui/")
     api_url = setup.index("http://localhost:8000/api/v1/health")
     assert positions[-1] < full_start < full_wait < ui_url < api_url
 
